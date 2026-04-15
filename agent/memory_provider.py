@@ -16,8 +16,8 @@ Registration:
 Lifecycle (called by MemoryManager, wired in run_agent.py):
   initialize()          — connect, create resources, warm up
   system_prompt_block()  — static text for the system prompt
-  prefetch(query)        — background recall before each turn
-  sync_turn(user, asst)  — async write after each turn
+  prefetch(query, session_id=...)        — background recall before each turn
+  sync_turn(user, asst, session_id=...)  — async write after each turn
   get_tool_schemas()     — tool schemas to expose to the model
   handle_tool_call()     — dispatch a tool call
   shutdown()             — clean exit
@@ -25,8 +25,8 @@ Lifecycle (called by MemoryManager, wired in run_agent.py):
 Optional hooks (override to opt in):
   on_turn_start(turn, message, **kwargs) — per-turn tick with runtime context
   on_session_end(messages)               — end-of-session extraction
-  on_pre_compress(messages) -> str       — extract before context compression
-  on_memory_write(action, target, content) — mirror built-in memory writes
+  on_pre_compress(messages, **kwargs) -> str — extract before context compression
+  on_memory_write(action, target, content, **kwargs) — mirror built-in memory writes
   on_delegation(task, result, **kwargs)  — parent-side observation of subagent work
 """
 
@@ -150,7 +150,7 @@ class MemoryProvider(ABC):
         Providers use what they need; extras are ignored.
         """
 
-    def on_session_end(self, messages: List[Dict[str, Any]]) -> None:
+    def on_session_end(self, messages: List[Dict[str, Any]], **kwargs) -> None:
         """Called when a session ends (explicit exit or timeout).
 
         Use for end-of-session fact extraction, summarization, etc.
@@ -158,17 +158,23 @@ class MemoryProvider(ABC):
 
         NOT called after every turn — only at actual session boundaries
         (CLI exit, /reset, gateway session expiry).
+
+        kwargs may include:
+          - session_id (str): The current Hermes session_id at shutdown time.
         """
 
-    def on_pre_compress(self, messages: List[Dict[str, Any]]) -> str:
+    def on_pre_compress(self, messages: List[Dict[str, Any]], **kwargs) -> str:
         """Called before context compression discards old messages.
 
         Use to extract insights from messages about to be compressed.
         messages is the list that will be summarized/discarded.
 
-        Return text to include in the compression summary prompt so the
-        compressor preserves provider-extracted insights. Return empty
-        string for no contribution (backwards-compatible default).
+        Return text to inject into the compressor input so the summary can
+        preserve provider-extracted insights. Return empty string for no
+        contribution (backwards-compatible default).
+
+        kwargs may include:
+          - session_id (str): The current Hermes session_id being compressed.
         """
         return ""
 
@@ -220,7 +226,7 @@ class MemoryProvider(ABC):
           should all have ``env_var`` set and this method stays no-op).
         """
 
-    def on_memory_write(self, action: str, target: str, content: str) -> None:
+    def on_memory_write(self, action: str, target: str, content: str, **kwargs) -> None:
         """Called when the built-in memory tool writes an entry.
 
         action: 'add', 'replace', or 'remove'
@@ -228,4 +234,8 @@ class MemoryProvider(ABC):
         content: the entry content
 
         Use to mirror built-in memory writes to your backend.
+
+        kwargs may include:
+          - old_text (str): The built-in memory selector for replace/remove.
+          - session_id (str): The current Hermes session_id for run-scoped mirrors.
         """

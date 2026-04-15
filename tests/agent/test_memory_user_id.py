@@ -201,6 +201,42 @@ class TestMem0UserIdScoping:
         assert p2._user_id == "bob_456"
         assert p1._user_id != p2._user_id
 
+    def test_agent_identity_overrides_default_agent_id(self):
+        """Route B uses agent_identity as the primary mem0 agent_id source."""
+        from plugins.memory.mem0 import Mem0MemoryProvider
+
+        provider = Mem0MemoryProvider()
+        with patch("plugins.memory.mem0._load_config", return_value={
+            "api_key": "test-key",
+            "user_id": "hermes-user",
+            "agent_id": "config-agent",
+            "rerank": True,
+        }):
+            provider.initialize(
+                session_id="test-sess",
+                agent_identity="coder",
+                platform="cli",
+            )
+
+        assert provider._agent_id == "coder"
+        assert provider._platform == "cli"
+
+    def test_session_id_becomes_run_id(self):
+        """Route B MVP maps run_id directly from the current session_id."""
+        from plugins.memory.mem0 import Mem0MemoryProvider
+
+        provider = Mem0MemoryProvider()
+        with patch("plugins.memory.mem0._load_config", return_value={
+            "api_key": "test-key",
+            "user_id": "hermes-user",
+            "agent_id": "hermes",
+            "rerank": True,
+        }):
+            provider.initialize(session_id="sess-route-b")
+
+        assert provider._session_id == "sess-route-b"
+        assert provider._run_id == "sess-route-b"
+
 
 # ---------------------------------------------------------------------------
 # Honcho provider user_id tests

@@ -2997,7 +2997,10 @@ class AIAgent:
         """
         if self._memory_manager:
             try:
-                self._memory_manager.on_session_end(messages or [])
+                self._memory_manager.on_session_end(
+                    messages or [],
+                    session_id=self.session_id or "",
+                )
             except Exception:
                 pass
             try:
@@ -6767,13 +6770,37 @@ class AIAgent:
         self.flush_memories(messages, min_turns=0)
 
         # Notify external memory provider before compression discards context
+        _pre_compress_memory_context = ""
         if self._memory_manager:
             try:
-                self._memory_manager.on_pre_compress(messages)
+                _pre_compress_memory_context = self._memory_manager.on_pre_compress(
+                    messages,
+                    session_id=self.session_id or "",
+                ) or ""
             except Exception:
                 pass
 
-        compressed = self.context_compressor.compress(messages, current_tokens=approx_tokens, focus_topic=focus_topic)
+        _compression_messages = messages
+        if _pre_compress_memory_context:
+            _compression_messages = list(messages)
+            _insert_at = min(
+                len(_compression_messages),
+                getattr(self.context_compressor, "protect_first_n", 1),
+            )
+            _compression_messages.insert(
+                _insert_at,
+                {
+                    "role": "system",
+                    "content": "[Memory provider pre-compression context]\n"
+                    f"{_pre_compress_memory_context}",
+                },
+            )
+
+        compressed = self.context_compressor.compress(
+            _compression_messages,
+            current_tokens=approx_tokens,
+            focus_topic=focus_topic,
+        )
 
         todo_snapshot = self._todo_store.format_for_injection()
         if todo_snapshot:
@@ -6918,19 +6945,14 @@ class AIAgent:
                 old_text=function_args.get("old_text"),
                 store=self._memory_store,
             )
-            # Bridge: notify external memory provider of built-in memory writes
-            if self._memory_manager and function_args.get("action") in ("add", "replace"):
-                try:
-                    self._memory_manager.on_memory_write(
-                        function_args.get("action", ""),
-                        target,
-                        function_args.get("content", ""),
-                    )
-                except Exception:
-                    pass
+            self._bridge_memory_write_if_success(result, function_args, target)
             return result
         elif self._memory_manager and self._memory_manager.has_tool(function_name):
-            return self._memory_manager.handle_tool_call(function_name, function_args)
+            return self._memory_manager.handle_tool_call(
+                function_name,
+                function_args,
+                session_id=self.session_id or "",
+            )
         elif function_name == "clarify":
             from tools.clarify_tool import clarify_tool as _clarify_tool
             return _clarify_tool(
@@ -6955,6 +6977,34 @@ class AIAgent:
                 session_id=self.session_id or "",
                 enabled_tools=list(self.valid_tool_names) if self.valid_tool_names else None,
             )
+
+    def _bridge_memory_write_if_success(self, result: str, function_args: dict, target: str) -> None:
+        """Mirror successful built-in memory writes into the external provider."""
+        if not self._memory_manager:
+            return
+
+        action = function_args.get("action", "")
+        if action not in {"add", "replace", "remove"}:
+            return
+
+        try:
+            parsed = json.loads(result)
+        except Exception:
+            return
+
+        if not parsed.get("success"):
+            return
+
+        try:
+            self._memory_manager.on_memory_write(
+                action,
+                target,
+                function_args.get("content", "") or "",
+                old_text=function_args.get("old_text", "") or "",
+                session_id=self.session_id or "",
+            )
+        except Exception:
+            pass
 
     def _execute_tool_calls_concurrent(self, assistant_message, messages: list, effective_task_id: str, api_call_count: int = 0) -> None:
         """Execute multiple tool calls concurrently using a thread pool.
@@ -7293,6 +7343,7 @@ class AIAgent:
                     old_text=function_args.get("old_text"),
                     store=self._memory_store,
                 )
+                self._bridge_memory_write_if_success(function_result, function_args, target)
                 tool_duration = time.time() - tool_start_time
                 if self._should_emit_quiet_tool_messages():
                     self._vprint(f"  {_get_cute_tool_message_impl('memory', function_args, tool_duration, result=function_result)}")
@@ -7374,7 +7425,11 @@ class AIAgent:
                     spinner.start()
                 _mem_result = None
                 try:
-                    function_result = self._memory_manager.handle_tool_call(function_name, function_args)
+                    function_result = self._memory_manager.handle_tool_call(
+                        function_name,
+                        function_args,
+                        session_id=self.session_id or "",
+                    )
                     _mem_result = function_result
                 except Exception as tool_error:
                     function_result = json.dumps({"error": f"Memory tool '{function_name}' failed: {tool_error}"})
@@ -8018,7 +8073,13 @@ class AIAgent:
         if self._memory_manager:
             try:
                 _query = original_user_message if isinstance(original_user_message, str) else ""
-                _ext_prefetch_cache = self._memory_manager.prefetch_all(_query) or ""
+                _ext_prefetch_cache = (
+                    self._memory_manager.prefetch_all(
+                        _query,
+                        session_id=self.session_id or "",
+                    )
+                    or ""
+                )
             except Exception:
                 pass
 
@@ -10554,8 +10615,15 @@ class AIAgent:
         # injected skill content that bloats / breaks provider queries.
         if self._memory_manager and final_response and original_user_message:
             try:
-                self._memory_manager.sync_all(original_user_message, final_response)
-                self._memory_manager.queue_prefetch_all(original_user_message)
+                self._memory_manager.sync_all(
+                    original_user_message,
+                    final_response,
+                    session_id=self.session_id or "",
+                )
+                self._memory_manager.queue_prefetch_all(
+                    original_user_message,
+                    session_id=self.session_id or "",
+                )
             except Exception:
                 pass
 

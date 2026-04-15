@@ -19,11 +19,11 @@ Usage in run_agent.py:
     prompt_parts.append(self._memory_manager.build_system_prompt())
 
     # Pre-turn
-    context = self._memory_manager.prefetch_all(user_message)
+    context = self._memory_manager.prefetch_all(user_message, session_id=session_id)
 
     # Post-turn
-    self._memory_manager.sync_all(user_msg, assistant_response)
-    self._memory_manager.queue_prefetch_all(user_msg)
+    self._memory_manager.sync_all(user_msg, assistant_response, session_id=session_id)
+    self._memory_manager.queue_prefetch_all(user_msg, session_id=session_id)
 """
 
 from __future__ import annotations
@@ -31,6 +31,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import inspect
 from typing import Any, Dict, List, Optional
 
 from agent.memory_provider import MemoryProvider
@@ -162,13 +163,39 @@ class MemoryManager:
                 )
         return "\n\n".join(blocks)
 
+    @staticmethod
+    def _call_with_supported_kwargs(method, *args, **kwargs):
+        """Call a provider hook with only the kwargs its signature accepts."""
+        if not kwargs:
+            return method(*args)
+
+        try:
+            signature = inspect.signature(method)
+        except (TypeError, ValueError):
+            return method(*args, **kwargs)
+
+        accepts_kwargs = any(
+            param.kind == inspect.Parameter.VAR_KEYWORD
+            for param in signature.parameters.values()
+        )
+        if accepts_kwargs:
+            return method(*args, **kwargs)
+
+        supported_kwargs = {
+            key: value
+            for key, value in kwargs.items()
+            if key in signature.parameters
+        }
+        return method(*args, **supported_kwargs)
+
     # -- Prefetch / recall ---------------------------------------------------
 
     def prefetch_all(self, query: str, *, session_id: str = "") -> str:
         """Collect prefetch context from all providers.
 
         Returns merged context text labeled by provider. Empty providers
-        are skipped. Failures in one provider don't block others.
+        are skipped. Failures in one provider don't block others. session_id
+        is passed through unchanged so providers can scope concurrent sessions.
         """
         parts = []
         for provider in self._providers:
@@ -184,7 +211,10 @@ class MemoryManager:
         return "\n\n".join(parts)
 
     def queue_prefetch_all(self, query: str, *, session_id: str = "") -> None:
-        """Queue background prefetch on all providers for the next turn."""
+        """Queue background prefetch on all providers for the next turn.
+
+        session_id is forwarded unchanged for per-session provider caches.
+        """
         for provider in self._providers:
             try:
                 provider.queue_prefetch(query, session_id=session_id)
@@ -197,7 +227,10 @@ class MemoryManager:
     # -- Sync ----------------------------------------------------------------
 
     def sync_all(self, user_content: str, assistant_content: str, *, session_id: str = "") -> None:
-        """Sync a completed turn to all providers."""
+        """Sync a completed turn to all providers.
+
+        session_id is forwarded unchanged so providers can isolate writes.
+        """
         for provider in self._providers:
             try:
                 provider.sync_turn(user_content, assistant_content, session_id=session_id)
@@ -271,27 +304,35 @@ class MemoryManager:
                     provider.name, e,
                 )
 
-    def on_session_end(self, messages: List[Dict[str, Any]]) -> None:
+    def on_session_end(self, messages: List[Dict[str, Any]], *, session_id: str = "") -> None:
         """Notify all providers of session end."""
         for provider in self._providers:
             try:
-                provider.on_session_end(messages)
+                self._call_with_supported_kwargs(
+                    provider.on_session_end,
+                    messages,
+                    session_id=session_id,
+                )
             except Exception as e:
                 logger.debug(
                     "Memory provider '%s' on_session_end failed: %s",
                     provider.name, e,
                 )
 
-    def on_pre_compress(self, messages: List[Dict[str, Any]]) -> str:
+    def on_pre_compress(self, messages: List[Dict[str, Any]], *, session_id: str = "") -> str:
         """Notify all providers before context compression.
 
-        Returns combined text from providers to include in the compression
-        summary prompt. Empty string if no provider contributes.
+        Returns combined text from providers to inject into the compressor
+        input. Empty string if no provider contributes.
         """
         parts = []
         for provider in self._providers:
             try:
-                result = provider.on_pre_compress(messages)
+                result = self._call_with_supported_kwargs(
+                    provider.on_pre_compress,
+                    messages,
+                    session_id=session_id,
+                )
                 if result and result.strip():
                     parts.append(result)
             except Exception as e:
@@ -301,7 +342,15 @@ class MemoryManager:
                 )
         return "\n\n".join(parts)
 
-    def on_memory_write(self, action: str, target: str, content: str) -> None:
+    def on_memory_write(
+        self,
+        action: str,
+        target: str,
+        content: str,
+        *,
+        old_text: str = "",
+        session_id: str = "",
+    ) -> None:
         """Notify external providers when the built-in memory tool writes.
 
         Skips the builtin provider itself (it's the source of the write).
@@ -310,20 +359,39 @@ class MemoryManager:
             if provider.name == "builtin":
                 continue
             try:
-                provider.on_memory_write(action, target, content)
+                self._call_with_supported_kwargs(
+                    provider.on_memory_write,
+                    action,
+                    target,
+                    content,
+                    old_text=old_text,
+                    session_id=session_id,
+                )
             except Exception as e:
                 logger.debug(
                     "Memory provider '%s' on_memory_write failed: %s",
                     provider.name, e,
                 )
 
-    def on_delegation(self, task: str, result: str, *,
-                      child_session_id: str = "", **kwargs) -> None:
+    def on_delegation(
+        self,
+        task: str,
+        result: str,
+        *,
+        child_session_id: str = "",
+        session_id: str = "",
+        **kwargs,
+    ) -> None:
         """Notify all providers that a subagent completed."""
         for provider in self._providers:
             try:
-                provider.on_delegation(
-                    task, result, child_session_id=child_session_id, **kwargs
+                self._call_with_supported_kwargs(
+                    provider.on_delegation,
+                    task,
+                    result,
+                    child_session_id=child_session_id,
+                    session_id=session_id,
+                    **kwargs,
                 )
             except Exception as e:
                 logger.debug(

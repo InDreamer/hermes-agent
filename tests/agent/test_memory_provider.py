@@ -23,6 +23,9 @@ class FakeMemoryProvider(MemoryProvider):
         self.synced_turns = []
         self.prefetch_queries = []
         self.queued_prefetches = []
+        self.prefetch_session_ids = []
+        self.queued_prefetch_session_ids = []
+        self.sync_session_ids = []
         self.turn_starts = []
         self.session_end_called = False
         self.pre_compress_called = False
@@ -30,6 +33,7 @@ class FakeMemoryProvider(MemoryProvider):
         self.shutdown_called = False
         self._prefetch_result = ""
         self._prompt_block = ""
+        self._pre_compress_result = ""
 
     @property
     def name(self) -> str:
@@ -47,13 +51,16 @@ class FakeMemoryProvider(MemoryProvider):
 
     def prefetch(self, query, *, session_id=""):
         self.prefetch_queries.append(query)
+        self.prefetch_session_ids.append(session_id)
         return self._prefetch_result
 
     def queue_prefetch(self, query, *, session_id=""):
         self.queued_prefetches.append(query)
+        self.queued_prefetch_session_ids.append(session_id)
 
     def sync_turn(self, user_content, assistant_content, *, session_id=""):
         self.synced_turns.append((user_content, assistant_content))
+        self.sync_session_ids.append(session_id)
 
     def get_tool_schemas(self):
         return self._tools
@@ -72,6 +79,7 @@ class FakeMemoryProvider(MemoryProvider):
 
     def on_pre_compress(self, messages):
         self.pre_compress_called = True
+        return self._pre_compress_result
 
     def on_memory_write(self, action, target, content):
         self.memory_writes.append((action, target, content))
@@ -195,6 +203,18 @@ class TestMemoryManager:
         assert p1.prefetch_queries == ["what do you know?"]
         assert p2.prefetch_queries == ["what do you know?"]
 
+    def test_prefetch_forwards_session_id(self):
+        mgr = MemoryManager()
+        p1 = FakeMemoryProvider("builtin")
+        p2 = FakeMemoryProvider("external")
+        mgr.add_provider(p1)
+        mgr.add_provider(p2)
+
+        mgr.prefetch_all("what do you know?", session_id="session-123")
+
+        assert p1.prefetch_session_ids == ["session-123"]
+        assert p2.prefetch_session_ids == ["session-123"]
+
     def test_prefetch_skips_empty(self):
         mgr = MemoryManager()
         p1 = FakeMemoryProvider("builtin")
@@ -218,6 +238,18 @@ class TestMemoryManager:
         assert p1.queued_prefetches == ["next turn"]
         assert p2.queued_prefetches == ["next turn"]
 
+    def test_queue_prefetch_forwards_session_id(self):
+        mgr = MemoryManager()
+        p1 = FakeMemoryProvider("builtin")
+        p2 = FakeMemoryProvider("external")
+        mgr.add_provider(p1)
+        mgr.add_provider(p2)
+
+        mgr.queue_prefetch_all("next turn", session_id="session-456")
+
+        assert p1.queued_prefetch_session_ids == ["session-456"]
+        assert p2.queued_prefetch_session_ids == ["session-456"]
+
     def test_sync_all(self):
         mgr = MemoryManager()
         p1 = FakeMemoryProvider("builtin")
@@ -228,6 +260,18 @@ class TestMemoryManager:
         mgr.sync_all("user msg", "assistant msg")
         assert p1.synced_turns == [("user msg", "assistant msg")]
         assert p2.synced_turns == [("user msg", "assistant msg")]
+
+    def test_sync_forwards_session_id(self):
+        mgr = MemoryManager()
+        p1 = FakeMemoryProvider("builtin")
+        p2 = FakeMemoryProvider("external")
+        mgr.add_provider(p1)
+        mgr.add_provider(p2)
+
+        mgr.sync_all("user msg", "assistant msg", session_id="session-789")
+
+        assert p1.sync_session_ids == ["session-789"]
+        assert p2.sync_session_ids == ["session-789"]
 
     def test_sync_failure_doesnt_block_others(self):
         """If one provider's sync fails, others still run."""
@@ -318,6 +362,19 @@ class TestMemoryManager:
         mgr.add_provider(p)
         mgr.on_pre_compress([{"role": "user", "content": "old"}])
         assert p.pre_compress_called
+
+    def test_on_pre_compress_merges_non_empty_results(self):
+        mgr = MemoryManager()
+        p1 = FakeMemoryProvider("builtin")
+        p1._pre_compress_result = "builtin hint"
+        p2 = FakeMemoryProvider("external")
+        p2._pre_compress_result = "external hint"
+        mgr.add_provider(p1)
+        mgr.add_provider(p2)
+
+        result = mgr.on_pre_compress([{"role": "user", "content": "old"}])
+
+        assert result == "builtin hint\n\nexternal hint"
 
     def test_shutdown_all_reverse_order(self):
         mgr = MemoryManager()

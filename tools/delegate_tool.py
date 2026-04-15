@@ -801,6 +801,7 @@ def delegate_task(
                     task=_task_goal,
                     result=entry.get("summary", "") or "",
                     child_session_id=getattr(children[entry["task_index"]][2], "session_id", "") if entry["task_index"] < len(children) else "",
+                    session_id=getattr(parent_agent, "session_id", "") or "",
                 )
             except Exception:
                 pass
