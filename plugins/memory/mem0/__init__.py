@@ -15,11 +15,16 @@ Or via $HERMES_HOME/mem0.json.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
+import math
 import os
+from pathlib import Path
+import re
 import threading
 import time
+import tomllib
 from typing import Any, Dict, List, Optional
 
 from agent.memory_provider import MemoryProvider
@@ -37,31 +42,111 @@ _BREAKER_COOLDOWN_SECS = 120
 # Config
 # ---------------------------------------------------------------------------
 
-def _load_config() -> dict:
-    """Load config from env vars, with $HERMES_HOME/mem0.json overrides.
+_PLATFORM_MODE = "platform"
+_LOCAL_MODE = "local"
+_LOCAL_EMBEDDER = "hermes_hash"
+_LOCAL_EMBED_DIM = 256
 
-    Environment variables provide defaults; mem0.json (if present) overrides
-    individual keys.  This avoids a silent failure when the JSON file exists
-    but is missing fields like ``api_key`` that the user set in ``.env``.
+
+class _HermesHashEmbedding:
+    """Deterministic local embedder for mem0 fallback mode.
+
+    This keeps local mem0 usable even when the configured OpenAI-compatible
+    endpoint exposes chat completions but not embeddings.
     """
+
+    def __init__(self, config=None):
+        self.config = config
+        self.dim = int(getattr(config, "embedding_dims", None) or _LOCAL_EMBED_DIM)
+
+    def embed(self, text, memory_action: Optional[str] = None):
+        text = (text or "").strip().lower()
+        if not text:
+            return [0.0] * self.dim
+
+        tokens = [t for t in re.findall(r"\w+|[^\s]", text, flags=re.UNICODE) if t.strip()]
+        if not tokens:
+            tokens = [text]
+
+        vector = [0.0] * self.dim
+        for token in tokens:
+            digest = hashlib.blake2b(token.encode("utf-8"), digest_size=8).digest()
+            idx = int.from_bytes(digest[:4], "big") % self.dim
+            sign = 1.0 if digest[4] % 2 == 0 else -1.0
+            weight = max(1.0, min(4.0, len(token) / 3.0))
+            vector[idx] += sign * weight
+
+        norm = math.sqrt(sum(v * v for v in vector))
+        if norm <= 0:
+            return vector
+        return [v / norm for v in vector]
+
+
+def _load_codex_defaults() -> dict:
+    """Read local Codex/OpenAI defaults without exposing secrets."""
+    defaults = {
+        "api_key": "",
+        "base_url": "",
+        "model": "gpt-5.4-mini",
+        "reasoning_effort": "high",
+    }
+
+    auth_path = Path.home() / ".codex" / "auth.json"
+    if auth_path.exists():
+        try:
+            auth = json.loads(auth_path.read_text(encoding="utf-8"))
+            defaults["api_key"] = auth.get("OPENAI_API_KEY", "") or defaults["api_key"]
+        except Exception:
+            pass
+
+    config_path = Path.home() / ".codex" / "config.toml"
+    if config_path.exists():
+        try:
+            cfg = tomllib.loads(config_path.read_text(encoding="utf-8"))
+            defaults["model"] = cfg.get("model") or defaults["model"]
+            defaults["reasoning_effort"] = cfg.get("model_reasoning_effort") or defaults["reasoning_effort"]
+            provider_name = cfg.get("model_provider")
+            provider_cfg = (cfg.get("model_providers") or {}).get(provider_name or "", {})
+            defaults["base_url"] = provider_cfg.get("base_url") or defaults["base_url"]
+        except Exception:
+            pass
+
+    return defaults
+
+
+def _load_config() -> dict:
+    """Load config from env vars, with $HERMES_HOME/mem0.json overrides."""
     from hermes_constants import get_hermes_home
 
+    codex_defaults = _load_codex_defaults()
     config = {
         "api_key": os.environ.get("MEM0_API_KEY", ""),
         "user_id": os.environ.get("MEM0_USER_ID", "hermes-user"),
         "agent_id": os.environ.get("MEM0_AGENT_ID", "hermes"),
         "rerank": True,
         "keyword_search": False,
+        "mode": os.environ.get("MEM0_MODE", ""),
+        "llm_provider": os.environ.get("MEM0_LLM_PROVIDER", "openai"),
+        "llm_api_key": os.environ.get("MEM0_LLM_API_KEY", "") or os.environ.get("OPENAI_API_KEY", "") or codex_defaults["api_key"],
+        "llm_base_url": os.environ.get("MEM0_LLM_BASE_URL", "") or os.environ.get("OPENAI_BASE_URL", "") or codex_defaults["base_url"],
+        "llm_model": os.environ.get("MEM0_LLM_MODEL", "") or codex_defaults["model"] or "gpt-5.4-mini",
+        "llm_reasoning_effort": os.environ.get("MEM0_LLM_REASONING_EFFORT", "") or codex_defaults["reasoning_effort"] or "high",
+        "local_embedder": os.environ.get("MEM0_LOCAL_EMBEDDER", _LOCAL_EMBEDDER),
     }
 
     config_path = get_hermes_home() / "mem0.json"
     if config_path.exists():
         try:
             file_cfg = json.loads(config_path.read_text(encoding="utf-8"))
-            config.update({k: v for k, v in file_cfg.items()
-                           if v is not None and v != ""})
+            config.update({k: v for k, v in file_cfg.items() if v is not None and v != ""})
         except Exception:
             pass
+
+    mode = (config.get("mode") or "").strip().lower()
+    if mode not in {_PLATFORM_MODE, _LOCAL_MODE}:
+        config["mode"] = _PLATFORM_MODE
+    else:
+        config["mode"] = mode
 
     return config
 
@@ -117,13 +202,22 @@ CONCLUDE_SCHEMA = {
 # ---------------------------------------------------------------------------
 
 class Mem0MemoryProvider(MemoryProvider):
-    """Mem0 Platform memory with server-side extraction and semantic search."""
+    """Mem0 memory provider with platform and local fallback modes."""
 
     def __init__(self):
         self._config = None
         self._client = None
         self._client_lock = threading.Lock()
         self._api_key = ""
+        self._backend_mode = _PLATFORM_MODE
+        self._local_embedder = _LOCAL_EMBEDDER
+        self._local_llm_provider = "openai"
+        self._local_llm_api_key = ""
+        self._local_llm_base_url = ""
+        self._local_llm_model = "gpt-5.4-mini"
+        self._local_llm_reasoning_effort = "high"
+        self._local_qdrant_path = ""
+        self._local_history_db_path = ""
         self._user_id = "hermes-user"
         self._agent_id = "hermes"
         self._run_id = ""
@@ -144,7 +238,10 @@ class Mem0MemoryProvider(MemoryProvider):
 
     def is_available(self) -> bool:
         cfg = _load_config()
-        return bool(cfg.get("api_key"))
+        mode = cfg.get("mode", _PLATFORM_MODE)
+        if mode == _PLATFORM_MODE:
+            return bool(cfg.get("api_key"))
+        return bool(cfg.get("llm_api_key"))
 
     def save_config(self, values, hermes_home):
         """Write config to $HERMES_HOME/mem0.json."""
@@ -162,16 +259,60 @@ class Mem0MemoryProvider(MemoryProvider):
 
     def get_config_schema(self):
         return [
-            {"key": "api_key", "description": "Mem0 Platform API key", "secret": True, "required": True, "env_var": "MEM0_API_KEY", "url": "https://app.mem0.ai"},
+            {"key": "mode", "description": "Backend mode: platform (Mem0 API key) or local (Hermes-managed local mem0)", "default": _LOCAL_MODE, "choices": [_PLATFORM_MODE, _LOCAL_MODE]},
+            {"key": "api_key", "description": "Mem0 Platform API key (required only for platform mode)", "secret": True, "required": False, "env_var": "MEM0_API_KEY", "url": "https://app.mem0.ai"},
             {"key": "user_id", "description": "User identifier", "default": "hermes-user"},
             {"key": "agent_id", "description": "Agent identifier", "default": "hermes"},
             {"key": "rerank", "description": "Enable reranking for recall", "default": "true", "choices": ["true", "false"]},
+            {"key": "llm_model", "description": "Local mode LLM model (OpenAI-compatible)", "default": "gpt-5.4-mini"},
+            {"key": "llm_reasoning_effort", "description": "Local mode reasoning effort", "default": "high", "choices": ["low", "medium", "high"]},
+            {"key": "llm_base_url", "description": "Local mode OpenAI-compatible base URL (falls back to OPENAI_BASE_URL or Codex config)", "default": ""},
         ]
+
+    def _build_local_memory(self):
+        try:
+            from mem0 import Memory
+            from mem0.configs.base import MemoryConfig
+            from mem0.utils.factory import EmbedderFactory
+        except ImportError:
+            raise RuntimeError("mem0 package not installed. Run: pip install mem0ai")
+
+        EmbedderFactory.provider_to_class.setdefault(
+            self._local_embedder,
+            f"{__name__}._HermesHashEmbedding",
+        )
+
+        cfg = MemoryConfig(
+            llm={
+                "provider": self._local_llm_provider,
+                "config": {
+                    "model": self._local_llm_model,
+                    "reasoning_effort": self._local_llm_reasoning_effort,
+                    "openai_base_url": self._local_llm_base_url or None,
+                    "api_key": self._local_llm_api_key,
+                },
+            },
+            vector_store={
+                "provider": "qdrant",
+                "config": {
+                    "path": self._local_qdrant_path,
+                    "embedding_model_dims": _LOCAL_EMBED_DIM,
+                    "on_disk": False,
+                },
+            },
+            history_db_path=self._local_history_db_path,
+        )
+        cfg.embedder.provider = self._local_embedder
+        cfg.embedder.config = {"embedding_dims": _LOCAL_EMBED_DIM}
+        return Memory(config=cfg)
 
     def _get_client(self):
         """Thread-safe client accessor with lazy initialization."""
         with self._client_lock:
             if self._client is not None:
+                return self._client
+            if self._backend_mode == _LOCAL_MODE:
+                self._client = self._build_local_memory()
                 return self._client
             try:
                 from mem0 import MemoryClient
@@ -206,6 +347,18 @@ class Mem0MemoryProvider(MemoryProvider):
     def initialize(self, session_id: str, **kwargs) -> None:
         self._config = _load_config()
         self._api_key = self._config.get("api_key", "")
+        self._backend_mode = self._config.get("mode", _PLATFORM_MODE)
+        self._local_embedder = self._config.get("local_embedder", _LOCAL_EMBEDDER)
+        self._local_llm_provider = self._config.get("llm_provider", "openai")
+        self._local_llm_api_key = self._config.get("llm_api_key", "")
+        self._local_llm_base_url = self._config.get("llm_base_url", "")
+        self._local_llm_model = self._config.get("llm_model", "gpt-5.4-mini")
+        self._local_llm_reasoning_effort = self._config.get("llm_reasoning_effort", "high")
+        hermes_home = Path(kwargs.get("hermes_home") or Path.home() / ".hermes")
+        local_root = hermes_home / "mem0-local"
+        local_root.mkdir(parents=True, exist_ok=True)
+        self._local_qdrant_path = str(local_root / "qdrant")
+        self._local_history_db_path = str(local_root / "history.db")
         self._session_id = session_id or ""
         self._platform = kwargs.get("platform", "")
         self._user_id = kwargs.get("user_id") or self._config.get("user_id", "hermes-user")
@@ -273,17 +426,26 @@ class Mem0MemoryProvider(MemoryProvider):
 
     @staticmethod
     def _unwrap_results(response: Any) -> list:
-        """Normalize Mem0 API response — v2 wraps results in {"results": [...]}."""
+        """Normalize Mem0 API response — v2 wraps results in {"results": [...]}"""
         if isinstance(response, dict):
             return response.get("results", [])
         if isinstance(response, list):
             return response
         return []
 
+    @staticmethod
+    def _scope_kwargs(filters: Dict[str, Any]) -> Dict[str, Any]:
+        return {
+            "user_id": filters.get("user_id"),
+            "agent_id": filters.get("agent_id"),
+            "run_id": filters.get("run_id"),
+        }
+
     def system_prompt_block(self) -> str:
+        mode_label = "platform" if self._backend_mode == _PLATFORM_MODE else "local"
         return (
             "# Mem0 Memory\n"
-            f"Active. User: {self._user_id}. Agent: {self._agent_id}. "
+            f"Active ({mode_label}). User: {self._user_id}. Agent: {self._agent_id}. "
             f"Run: {self._run_id or 'none'}.\n"
             "Use mem0_search to find memories, mem0_conclude to store facts, "
             "mem0_profile for a full overview."
@@ -316,26 +478,45 @@ class Mem0MemoryProvider(MemoryProvider):
         client = self._get_client()
         responses = []
         for filters in self._recall_filter_candidates(session_id=session_id):
-            responses.append(client.search(
-                query=query,
-                filters=filters,
-                rerank=rerank,
-                top_k=top_k,
-            ))
+            scope_kwargs = self._scope_kwargs(filters)
+            if self._backend_mode == _LOCAL_MODE:
+                responses.append(client.search(
+                    query=query,
+                    limit=top_k,
+                    rerank=rerank,
+                    **scope_kwargs,
+                ))
+            else:
+                responses.append(client.search(
+                    query=query,
+                    filters=filters,
+                    rerank=rerank,
+                    top_k=top_k,
+                ))
         return self._merge_results(responses, limit=top_k)
 
     def _get_all_across_scopes(self, *, session_id: str = "") -> List[Dict[str, Any]]:
         client = self._get_client()
         responses = []
         for filters in self._recall_filter_candidates(session_id=session_id):
+            scope_kwargs = self._scope_kwargs(filters)
             try:
-                responses.append(client.get_all(filters=filters))
+                if self._backend_mode == _LOCAL_MODE:
+                    responses.append(client.get_all(limit=100, **scope_kwargs))
+                else:
+                    responses.append(client.get_all(filters=filters))
             except TypeError:
                 break
         return self._merge_results(responses, limit=100)
 
     def _add_messages(self, messages: List[Dict[str, str]], *, infer: Optional[bool] = None, **filters) -> None:
         client = self._get_client()
+        if self._backend_mode == _LOCAL_MODE:
+            kwargs = self._scope_kwargs(filters)
+            if infer is not None:
+                kwargs["infer"] = infer
+            client.add(messages, **kwargs)
+            return
         kwargs = dict(filters)
         if infer is not None:
             kwargs["infer"] = infer
@@ -364,12 +545,20 @@ class Mem0MemoryProvider(MemoryProvider):
         client = self._get_client()
         found = []
         try:
-            found = self._unwrap_results(client.search(
-                query=content,
-                filters=self._explicit_write_filters(),
-                rerank=False,
-                top_k=10,
-            ))
+            if self._backend_mode == _LOCAL_MODE:
+                found = self._unwrap_results(client.search(
+                    query=content,
+                    limit=10,
+                    rerank=False,
+                    **self._scope_kwargs(self._explicit_write_filters()),
+                ))
+            else:
+                found = self._unwrap_results(client.search(
+                    query=content,
+                    filters=self._explicit_write_filters(),
+                    rerank=False,
+                    top_k=10,
+                ))
         except Exception as exc:
             logger.debug("Mem0 delete search failed: %s", exc)
         deleted = False
@@ -378,6 +567,8 @@ class Mem0MemoryProvider(MemoryProvider):
             if memory_id:
                 deleted = self._delete_memory_by_id(client, str(memory_id)) or deleted
         if deleted:
+            return
+        if self._backend_mode == _LOCAL_MODE:
             return
         for kwargs in (
             {"query": content, "filters": self._explicit_write_filters()},
@@ -389,8 +580,8 @@ class Mem0MemoryProvider(MemoryProvider):
             except TypeError:
                 continue
             except Exception as exc:
-                logger.debug("Mem0 fallback delete failed: %s", exc)
-                return
+                logger.debug("Mem0 delete fallback failed: %s", exc)
+
 
     @staticmethod
     def _select_messages(messages: List[Dict[str, Any]], *, limit: int = 8) -> List[Dict[str, str]]:

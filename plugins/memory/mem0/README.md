@@ -1,7 +1,8 @@
 # Mem0 Memory Provider
 
-Mem0 is an optional `MemoryProvider` for Route B. It adds server-side fact extraction,
-semantic search, reranking, and deduplication through the Mem0 Platform API.
+Mem0 is an optional `MemoryProvider` for Route B. It can run against the Mem0 Platform API
+or in Hermes-managed local mode. In both cases it adds server-side fact extraction,
+semantic search, reranking, and deduplication through the mem0 library.
 
 This is a Route B MVP integration, not a replacement for Hermes' existing memory stack.
 
@@ -42,16 +43,29 @@ This is a Route B MVP integration, not a replacement for Hermes' existing memory
 
 ## Setup
 
-```bash
-hermes memory setup
-```
-
-Select `mem0`, or configure manually:
+### Platform mode
 
 ```bash
 hermes config set memory.provider mem0
-echo "MEM0_API_KEY=your-key" >> ~/.hermes/.env
+# then set MEM0_API_KEY in ~/.hermes/.env
 ```
+
+### Local mode (works without a Mem0 platform key)
+
+```bash
+pip install mem0ai
+hermes config set memory.provider mem0
+cat > ~/.hermes/mem0.json <<'JSON'
+{
+  "mode": "local",
+  "llm_model": "gpt-5.4-mini",
+  "llm_reasoning_effort": "high"
+}
+JSON
+```
+
+Local mode reuses `OPENAI_API_KEY` / `OPENAI_BASE_URL` when present, and can also
+fall back to the user's Codex auth/config for the LLM settings.
 
 ## Configuration
 
@@ -60,9 +74,13 @@ Config file: `$HERMES_HOME/mem0.json`
 | Key | Default | Description |
 |-----|---------|-------------|
 | `api_key` | env only | Mem0 Platform API key |
+| `mode` | `platform` | `platform` uses Mem0 API; `local` uses Hermes-managed local mem0 |
 | `user_id` | `hermes-user` | Default fallback user identity when no gateway `user_id` is provided |
 | `agent_id` | `hermes` | Default fallback agent identity when `agent_identity` is not provided |
 | `rerank` | `true` | Enable reranking for recall |
+| `llm_model` | `gpt-5.4-mini` | Local-mode OpenAI-compatible model used for memory extraction |
+| `llm_reasoning_effort` | `high` | Local-mode reasoning effort |
+| `llm_base_url` | `OPENAI_BASE_URL`/Codex | Local-mode OpenAI-compatible base URL |
 | `keyword_search` | `false` | Reserved config passthrough used by the provider loader |
 
 Environment variables:
