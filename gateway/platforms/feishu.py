@@ -1455,7 +1455,10 @@ class FeishuAdapter(BasePlatformAdapter):
                 }
 
             card = {
-                "config": {"wide_screen_mode": True},
+                "config": {
+                    "wide_screen_mode": True,
+                    "update_multi": True,
+                },
                 "header": {
                     "title": {"content": "⚠️ Command Approval Required", "tag": "plain_text"},
                     "template": "orange",
@@ -1502,11 +1505,14 @@ class FeishuAdapter(BasePlatformAdapter):
         self, message_id: str, label: str, user_name: str, choice: str,
     ) -> None:
         """Replace the approval card with a resolved status card."""
-        if not self._client or not message_id:
+        if not message_id:
             return
         icon = "❌" if choice == "deny" else "✅"
         card = {
-            "config": {"wide_screen_mode": True},
+            "config": {
+                "wide_screen_mode": True,
+                "update_multi": True,
+            },
             "header": {
                 "title": {"content": f"{icon} {label}", "tag": "plain_text"},
                 "template": "red" if choice == "deny" else "green",
@@ -1519,12 +1525,58 @@ class FeishuAdapter(BasePlatformAdapter):
             ],
         }
         try:
-            payload = json.dumps(card, ensure_ascii=False)
-            body = self._build_update_message_body(msg_type="interactive", content=payload)
-            request = self._build_update_message_request(message_id=message_id, request_body=body)
-            await asyncio.to_thread(self._client.im.v1.message.update, request)
+            await asyncio.to_thread(
+                self._patch_message_card_http,
+                message_id,
+                card,
+            )
         except Exception as exc:
             logger.warning("[Feishu] Failed to update approval card %s: %s", message_id, exc)
+
+    def _patch_message_card_http(self, message_id: str, card: Dict[str, Any]) -> None:
+        """PATCH an existing interactive card message via Feishu's card update API."""
+        if not message_id:
+            return
+        if not self._app_id or not self._app_secret:
+            raise RuntimeError("Feishu app credentials are not configured")
+
+        base_url = _onboard_open_base_url(self._domain_name)
+        token_payload = json.dumps(
+            {"app_id": self._app_id, "app_secret": self._app_secret},
+            ensure_ascii=False,
+        ).encode("utf-8")
+        token_req = Request(
+            f"{base_url}/open-apis/auth/v3/tenant_access_token/internal",
+            data=token_payload,
+            headers={"Content-Type": "application/json; charset=utf-8"},
+        )
+        with urlopen(token_req, timeout=_ONBOARD_REQUEST_TIMEOUT_S) as resp:
+            token_res = json.loads(resp.read().decode("utf-8"))
+
+        access_token = token_res.get("tenant_access_token")
+        if not access_token:
+            raise RuntimeError(f"Feishu tenant_access_token lookup failed: {token_res}")
+
+        body = json.dumps(
+            {"content": json.dumps(card, ensure_ascii=False)},
+            ensure_ascii=False,
+        ).encode("utf-8")
+        patch_req = Request(
+            f"{base_url}/open-apis/im/v1/messages/{message_id}",
+            data=body,
+            headers={
+                "Authorization": f"Bearer {access_token}",
+                "Content-Type": "application/json; charset=utf-8",
+            },
+            method="PATCH",
+        )
+        with urlopen(patch_req, timeout=_ONBOARD_REQUEST_TIMEOUT_S) as resp:
+            patch_res = json.loads(resp.read().decode("utf-8"))
+
+        if patch_res.get("code") not in (None, 0):
+            raise RuntimeError(
+                f"Feishu message card patch failed: [{patch_res.get('code')}] {patch_res.get('msg')}"
+            )
 
     async def send_voice(
         self,
@@ -3215,7 +3267,8 @@ class FeishuAdapter(BasePlatformAdapter):
                     override_error="Feishu file upload missing file_key",
                 )
 
-            if caption:
+            message_payload = json.dumps({"file_key": file_key}, ensure_ascii=False)
+            if caption and resolved_message_type != "file":
                 media_tag = {
                     "tag": "media",
                     "file_key": file_key,
@@ -3228,14 +3281,28 @@ class FeishuAdapter(BasePlatformAdapter):
                     reply_to=reply_to,
                     metadata=metadata,
                 )
-            else:
-                message_response = await self._feishu_send_with_retry(
+                result = self._finalize_send_result(message_response, "file send failed")
+                if result.success or "230055" not in (result.error or ""):
+                    return result
+                logger.warning("[Feishu] Captioned media post rejected; falling back to separate text + file send")
+
+            if caption:
+                caption_result = await self.send(
                     chat_id=chat_id,
-                    msg_type=resolved_message_type,
-                    payload=json.dumps({"file_key": file_key}, ensure_ascii=False),
+                    content=caption,
                     reply_to=reply_to,
                     metadata=metadata,
                 )
+                if not caption_result.success:
+                    return caption_result
+
+            message_response = await self._feishu_send_with_retry(
+                chat_id=chat_id,
+                msg_type=resolved_message_type,
+                payload=message_payload,
+                reply_to=reply_to,
+                metadata=metadata,
+            )
             return self._finalize_send_result(message_response, "file send failed")
         except Exception as exc:
             logger.error("[Feishu] Failed to send file %s: %s", file_path, exc, exc_info=True)

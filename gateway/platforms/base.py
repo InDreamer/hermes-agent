@@ -1247,17 +1247,24 @@ class BasePlatformAdapter(ABC):
             Tuple of (list of expanded file paths, cleaned text with the
             raw path strings removed).
         """
-        _LOCAL_MEDIA_EXTS = (
-            '.png', '.jpg', '.jpeg', '.gif', '.webp',
-            '.mp4', '.mov', '.avi', '.mkv', '.webm',
+        _LOCAL_ATTACHMENT_EXTS = tuple(
+            sorted(
+                {
+                    '.png', '.jpg', '.jpeg', '.gif', '.webp',
+                    '.mp4', '.mov', '.avi', '.mkv', '.webm',
+                    '.ogg', '.opus', '.mp3', '.wav', '.m4a',
+                    *SUPPORTED_DOCUMENT_TYPES.keys(),
+                }
+            )
         )
-        ext_part = '|'.join(e.lstrip('.') for e in _LOCAL_MEDIA_EXTS)
+        ext_part = '|'.join(re.escape(e.lstrip('.')) for e in _LOCAL_ATTACHMENT_EXTS)
 
         # (?<![/:\w.]) prevents matching inside URLs (e.g. https://…/img.png)
         #             and relative paths (./foo.png)
         # (?:~/|/)    anchors to absolute or home-relative paths
+        # Allow spaces inside path segments; existence check filters false positives.
         path_re = re.compile(
-            r'(?<![/:\w.])(?:~/|/)(?:[\w.\-]+/)*[\w.\-]+\.(?:' + ext_part + r')\b',
+            r'(?<![/:\w.])(?:~/|/)(?:[^`\n]+/)*[^`\n]+\.(?:' + ext_part + r')\b',
             re.IGNORECASE,
         )
 

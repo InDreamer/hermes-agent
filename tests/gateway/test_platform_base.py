@@ -322,6 +322,49 @@ class TestExtractMedia:
         assert "After" in cleaned
 
 
+def test_extract_local_files_extracts_supported_document_file(tmp_path):
+    doc = tmp_path / "handoff.md"
+    doc.write_text("hello", encoding="utf-8")
+
+    files, cleaned = BasePlatformAdapter.extract_local_files(f"请发送 {doc}")
+
+    assert files == [str(doc)]
+    assert str(doc) not in cleaned
+
+
+def test_extract_local_files_extracts_audio_file(tmp_path):
+    audio = tmp_path / "voice.mp3"
+    audio.write_bytes(b"audio")
+
+    files, cleaned = BasePlatformAdapter.extract_local_files(f"MEDIA? no, use {audio}")
+
+    assert files == [str(audio)]
+    assert str(audio) not in cleaned
+
+
+def test_extract_local_files_ignores_paths_inside_code_spans(tmp_path):
+    doc = tmp_path / "report.pdf"
+    doc.write_bytes(b"pdf")
+    content = f"```\ncat {doc}\n```\n`{doc}`"
+
+    files, cleaned = BasePlatformAdapter.extract_local_files(content)
+
+    assert files == []
+    assert cleaned == content
+
+
+def test_extract_local_files_supports_paths_with_spaces(tmp_path):
+    subdir = tmp_path / "my files"
+    subdir.mkdir()
+    doc = subdir / "plan notes.md"
+    doc.write_text("hello", encoding="utf-8")
+
+    files, cleaned = BasePlatformAdapter.extract_local_files(f"附件在 {doc}")
+
+    assert files == [str(doc)]
+    assert str(doc) not in cleaned
+
+
 # ---------------------------------------------------------------------------
 # truncate_message
 # ---------------------------------------------------------------------------

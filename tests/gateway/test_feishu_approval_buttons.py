@@ -30,7 +30,9 @@ def _ensure_feishu_mocks():
             "lark_oapi.event", "lark_oapi.event.callback_type",
         ):
             sys.modules.setdefault(name, mod)
-    if "aiohttp" not in sys.modules:
+    try:
+        import aiohttp  # noqa: F401
+    except ImportError:
         aio = MagicMock()
         sys.modules.setdefault("aiohttp", aio)
         sys.modules.setdefault("aiohttp.web", aio.web)
@@ -111,6 +113,7 @@ class TestFeishuExecApproval:
         # Verify card payload contains the command and buttons
         card = json.loads(kwargs["payload"])
         assert card["header"]["template"] == "orange"
+        assert card["config"]["update_multi"] is True
         assert "rm -rf /important" in card["elements"][0]["content"]
         assert "dangerous deletion" in card["elements"][0]["content"]
 
@@ -374,18 +377,17 @@ class TestFeishuUpdateApprovalCard:
     async def test_updates_card_on_approve(self):
         adapter = _make_adapter()
 
-        mock_update = AsyncMock()
-        adapter._client.im.v1.message.update = MagicMock()
-
         with patch("asyncio.to_thread", new_callable=AsyncMock) as mock_thread:
             await adapter._update_approval_card(
                 "msg_001", "Approved once", "Norbert", "once"
             )
 
         mock_thread.assert_called_once()
-        # Verify the update request was built
         call_args = mock_thread.call_args
-        assert call_args[0][0] == adapter._client.im.v1.message.update
+        assert call_args[0][0] == adapter._patch_message_card_http
+        assert call_args[0][1] == "msg_001"
+        assert call_args[0][2]["config"]["update_multi"] is True
+        assert call_args[0][2]["header"]["template"] == "green"
 
     @pytest.mark.asyncio
     async def test_updates_card_on_deny(self):
@@ -397,18 +399,8 @@ class TestFeishuUpdateApprovalCard:
             )
 
         mock_thread.assert_called_once()
-
-    @pytest.mark.asyncio
-    async def test_skips_update_when_not_connected(self):
-        adapter = _make_adapter()
-        adapter._client = None
-
-        with patch("asyncio.to_thread", new_callable=AsyncMock) as mock_thread:
-            await adapter._update_approval_card(
-                "msg_001", "Approved", "Bob", "once"
-            )
-
-        mock_thread.assert_not_called()
+        call_args = mock_thread.call_args
+        assert call_args[0][2]["header"]["template"] == "red"
 
     @pytest.mark.asyncio
     async def test_skips_update_when_no_message_id(self):
@@ -430,3 +422,44 @@ class TestFeishuUpdateApprovalCard:
             await adapter._update_approval_card(
                 "msg_001", "Approved", "Bob", "once"
             )
+
+    def test_patch_message_card_http_uses_patch_endpoint(self):
+        adapter = _make_adapter()
+        adapter._app_id = "cli_app"
+        adapter._app_secret = "secret_app"
+        adapter._domain_name = "feishu"
+
+        requests_seen = []
+
+        def _response(payload: dict):
+            resp = MagicMock()
+            resp.read.return_value = json.dumps(payload).encode("utf-8")
+            ctx = MagicMock()
+            ctx.__enter__.return_value = resp
+            ctx.__exit__.return_value = False
+            return ctx
+
+        def _fake_urlopen(request, timeout=None):
+            requests_seen.append((request, timeout))
+            if len(requests_seen) == 1:
+                return _response({"tenant_access_token": "tenant_token"})
+            return _response({"code": 0, "msg": "success"})
+
+        with patch("gateway.platforms.feishu.urlopen", side_effect=_fake_urlopen):
+            adapter._patch_message_card_http(
+                "msg_123",
+                {
+                    "config": {"wide_screen_mode": True, "update_multi": True},
+                    "header": {"template": "green", "title": {"tag": "plain_text", "content": "OK"}},
+                    "elements": [],
+                },
+            )
+
+        assert len(requests_seen) == 2
+        token_req = requests_seen[0][0]
+        patch_req = requests_seen[1][0]
+        assert token_req.full_url.endswith("/open-apis/auth/v3/tenant_access_token/internal")
+        assert patch_req.full_url.endswith("/open-apis/im/v1/messages/msg_123")
+        assert patch_req.get_method() == "PATCH"
+        body = json.loads(patch_req.data.decode("utf-8"))
+        assert json.loads(body["content"])["config"]["update_multi"] is True

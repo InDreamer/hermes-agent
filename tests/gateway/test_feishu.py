@@ -699,6 +699,14 @@ class TestAdapterBehavior(unittest.TestCase):
                 calls.append("card_action")
                 return self
 
+            def register_p2_im_chat_member_bot_added_v1(self, _handler):
+                calls.append("bot_added")
+                return self
+
+            def register_p2_im_chat_member_bot_deleted_v1(self, _handler):
+                calls.append("bot_deleted")
+                return self
+
             def build(self):
                 calls.append("build")
                 return "handler"
@@ -722,6 +730,8 @@ class TestAdapterBehavior(unittest.TestCase):
                 "reaction_created",
                 "reaction_deleted",
                 "card_action",
+                "bot_added",
+                "bot_deleted",
                 "build",
             ],
         )
@@ -2119,15 +2129,17 @@ class TestAdapterBehavior(unittest.TestCase):
         )
 
     @patch.dict(os.environ, {}, clear=True)
-    def test_send_document_with_caption_uses_single_post_message(self):
+    def test_send_document_with_caption_falls_back_to_text_then_file(self):
         from gateway.config import PlatformConfig
         from gateway.platforms.feishu import FeishuAdapter
+        from gateway.platforms.base import SendResult
 
         adapter = FeishuAdapter(PlatformConfig())
         captured = {}
 
         class _FileAPI:
             def create(self, request):
+                captured["upload_request"] = request
                 return SimpleNamespace(
                     success=lambda: True,
                     data=SimpleNamespace(file_key="file_123"),
@@ -2138,7 +2150,7 @@ class TestAdapterBehavior(unittest.TestCase):
                 captured["message_request"] = request
                 return SimpleNamespace(
                     success=lambda: True,
-                    data=SimpleNamespace(message_id="om_post_msg"),
+                    data=SimpleNamespace(message_id="om_file_msg"),
                 )
 
         adapter._client = SimpleNamespace(
@@ -2158,7 +2170,10 @@ class TestAdapterBehavior(unittest.TestCase):
             file_path = tmp.name
 
         try:
-            with patch("gateway.platforms.feishu.asyncio.to_thread", side_effect=_direct):
+            with (
+                patch("gateway.platforms.feishu.asyncio.to_thread", side_effect=_direct),
+                patch.object(adapter, "send", new=AsyncMock(return_value=SendResult(success=True, message_id="om_caption_msg"))) as send_text,
+            ):
                 result = asyncio.run(
                     adapter.send_document(chat_id="oc_chat", file_path=file_path, caption="报告请看")
                 )
@@ -2166,10 +2181,18 @@ class TestAdapterBehavior(unittest.TestCase):
             os.unlink(file_path)
 
         self.assertTrue(result.success)
-        self.assertEqual(captured["message_request"].request_body.msg_type, "post")
-        self.assertIn('"tag": "media"', captured["message_request"].request_body.content)
-        self.assertIn('"file_key": "file_123"', captured["message_request"].request_body.content)
-        self.assertIn("报告请看", captured["message_request"].request_body.content)
+        self.assertEqual(result.message_id, "om_file_msg")
+        send_text.assert_awaited_once_with(
+            chat_id="oc_chat",
+            content="报告请看",
+            reply_to=None,
+            metadata=None,
+        )
+        self.assertEqual(captured["message_request"].request_body.msg_type, "file")
+        self.assertEqual(
+            captured["message_request"].request_body.content,
+            '{"file_key": "file_123"}',
+        )
 
     @patch.dict(os.environ, {}, clear=True)
     def test_send_image_file_uploads_image_and_sends_image_message(self):
