@@ -205,6 +205,61 @@ class TestScheduleCronjob:
         job = _jobs.get_job(job_id)
         assert job["origin"].get("thread_id") is None
 
+    def test_origin_recovered_from_session_store_when_session_env_missing(self, tmp_path, monkeypatch):
+        hermes_home = tmp_path / ".hermes"
+        sessions_dir = hermes_home / "sessions"
+        sessions_dir.mkdir(parents=True)
+        monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+        monkeypatch.delenv("HERMES_SESSION_PLATFORM", raising=False)
+        monkeypatch.delenv("HERMES_SESSION_CHAT_ID", raising=False)
+        monkeypatch.delenv("HERMES_SESSION_CHAT_NAME", raising=False)
+        monkeypatch.delenv("HERMES_SESSION_THREAD_ID", raising=False)
+
+        sessions_data = {
+            "agent:main:feishu:dm:oc_test": {
+                "session_key": "agent:main:feishu:dm:oc_test",
+                "session_id": "sess_feishu_123",
+                "created_at": "2026-04-14T21:00:00",
+                "updated_at": "2026-04-14T21:05:00",
+                "display_name": "oc_test",
+                "platform": "feishu",
+                "chat_type": "dm",
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "cache_read_tokens": 0,
+                "cache_write_tokens": 0,
+                "total_tokens": 0,
+                "last_prompt_tokens": 0,
+                "estimated_cost_usd": 0.0,
+                "cost_status": "unknown",
+                "memory_flushed": False,
+                "suspended": False,
+                "origin": {
+                    "platform": "feishu",
+                    "chat_id": "oc_test",
+                    "chat_name": "Feishu Home",
+                    "chat_type": "dm",
+                    "user_id": "ou_test",
+                    "thread_id": None,
+                    "chat_topic": None,
+                },
+            }
+        }
+        (sessions_dir / "sessions.json").write_text(json.dumps(sessions_data), encoding="utf-8")
+
+        import cron.jobs as _jobs
+        created = json.loads(schedule_cronjob(
+            prompt="Recover origin",
+            schedule="every 1h",
+            deliver="origin",
+            session_id="sess_feishu_123",
+        ))
+        assert created["success"] is True
+        job = _jobs.get_job(created["job_id"])
+        assert job["origin"]["platform"] == "feishu"
+        assert job["origin"]["chat_id"] == "oc_test"
+        assert job["deliver"] == "origin"
+
 
 # =========================================================================
 # list_cronjobs

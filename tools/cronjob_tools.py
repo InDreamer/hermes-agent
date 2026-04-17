@@ -86,6 +86,55 @@ def _origin_from_env() -> Optional[Dict[str, str]]:
     return None
 
 
+def _origin_from_session_store(session_id: Optional[str]) -> Optional[Dict[str, Any]]:
+    """Best-effort fallback for cron origin capture when task-local session vars are missing.
+
+    This happens in some gateway/tool-call paths where ``deliver='origin'`` is requested
+    but ``HERMES_SESSION_*`` contextvars are unavailable by the time the cronjob tool runs.
+    In that case, use the current Hermes ``session_id`` to look up the persisted gateway
+    session entry and recover its origin metadata.
+    """
+    if not session_id:
+        return None
+
+    from hermes_constants import get_hermes_home
+
+    sessions_file = get_hermes_home() / "sessions" / "sessions.json"
+    if not sessions_file.exists():
+        return None
+
+    try:
+        with open(sessions_file, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except Exception as e:
+        logger.debug("Failed to load session store for cron origin lookup: %s", e)
+        return None
+
+    for entry in data.values():
+        if not isinstance(entry, dict) or entry.get("session_id") != session_id:
+            continue
+        origin = entry.get("origin") or {}
+        platform = origin.get("platform")
+        chat_id = origin.get("chat_id")
+        if not platform or not chat_id:
+            return None
+
+        thread_id = origin.get("thread_id")
+        resolved = dict(origin)
+        resolved["platform"] = str(platform)
+        resolved["chat_id"] = str(chat_id)
+        resolved["thread_id"] = str(thread_id) if thread_id is not None else None
+        logger.debug(
+            "Recovered cron origin from session store for session_id=%s -> %s:%s",
+            session_id,
+            resolved["platform"],
+            resolved["chat_id"],
+        )
+        return resolved
+
+    return None
+
+
 def _repeat_display(job: Dict[str, Any]) -> str:
     times = (job.get("repeat") or {}).get("times")
     completed = (job.get("repeat") or {}).get("completed", 0)
@@ -233,6 +282,7 @@ def cronjob(
     reason: Optional[str] = None,
     script: Optional[str] = None,
     task_id: str = None,
+    session_id: Optional[str] = None,
 ) -> str:
     """Unified cron job management tool."""
     del task_id  # unused but kept for handler signature compatibility
@@ -257,13 +307,14 @@ def cronjob(
                 if script_error:
                     return tool_error(script_error, success=False)
 
+            resolved_origin = _origin_from_env() or _origin_from_session_store(session_id)
             job = create_job(
                 prompt=prompt or "",
                 schedule=schedule,
                 name=name,
                 repeat=repeat,
                 deliver=deliver,
-                origin=_origin_from_env(),
+                origin=resolved_origin,
                 skills=canonical_skills,
                 model=_normalize_optional_job_value(model),
                 provider=_normalize_optional_job_value(provider),
@@ -396,6 +447,7 @@ def schedule_cronjob(
     provider: Optional[str] = None,
     base_url: Optional[str] = None,
     task_id: str = None,
+    session_id: Optional[str] = None,
 ) -> str:
     return cronjob(
         action="create",
@@ -408,6 +460,7 @@ def schedule_cronjob(
         provider=provider,
         base_url=base_url,
         task_id=task_id,
+        session_id=session_id,
     )
 
 
@@ -536,6 +589,7 @@ registry.register(
         reason=args.get("reason"),
         script=args.get("script"),
         task_id=kw.get("task_id"),
+        session_id=kw.get("session_id"),
     ))(),
     check_fn=check_cronjob_requirements,
     emoji="⏰",
