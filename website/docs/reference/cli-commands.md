@@ -611,9 +611,11 @@ Subcommands:
 
 | Subcommand | Description |
 |------------|-------------|
-| `setup` | Interactive provider selection and configuration. |
-| `status` | Show current memory provider config. |
+| `setup` | Interactive provider selection and configuration. Mem0 defaults to `platform` mode and only prompts for mode-relevant fields. |
+| `status` | Show the active provider plus provider-specific config/readiness. For mem0 this includes resolved mode, `user_id`, `agent_id`, and platform/local dependency status without exposing secrets. |
 | `off` | Disable external provider (built-in only). |
+
+Mem0 stores non-secret settings in `$HERMES_HOME/mem0.json` and secrets in `$HERMES_HOME/.env`. `hermes doctor` uses the same mode-aware checks as `hermes memory status`, so local mem0 no longer reports a missing platform API key.
 
 ## `hermes acp`
 

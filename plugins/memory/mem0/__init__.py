@@ -5,12 +5,19 @@ automatic deduplication via the Mem0 Platform API.
 
 Original PR #2933 by kartik-mem0, adapted to MemoryProvider ABC.
 
-Config via environment variables:
-  MEM0_API_KEY       — Mem0 Platform API key (required)
+Config via environment variables and $HERMES_HOME/mem0.json.
+
+Platform mode:
+  MEM0_API_KEY       — Mem0 Platform API key
+
+Shared identity overrides:
   MEM0_USER_ID       — User identifier (default: hermes-user)
   MEM0_AGENT_ID      — Agent identifier (default: hermes)
 
-Or via $HERMES_HOME/mem0.json.
+Local mode:
+  MEM0_LLM_API_KEY   — Optional explicit local-mode LLM key
+  OPENAI_API_KEY     — Fallback local-mode LLM key
+  OPENAI_BASE_URL    — Optional local-mode base URL
 """
 
 from __future__ import annotations
@@ -114,33 +121,93 @@ def _load_codex_defaults() -> dict:
     return defaults
 
 
-def _load_config() -> dict:
-    """Load config from env vars, with $HERMES_HOME/mem0.json overrides."""
+def _load_env_file(hermes_home: Optional[str | Path] = None) -> dict:
+    """Read $HERMES_HOME/.env for status/setup checks without exposing secrets."""
     from hermes_constants import get_hermes_home
+
+    home = Path(hermes_home) if hermes_home else get_hermes_home()
+    env_path = home / ".env"
+    values: dict[str, str] = {}
+
+    if not env_path.exists():
+        return values
+
+    try:
+        for raw_line in env_path.read_text(encoding="utf-8").splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, value = line.split("=", 1)
+            values[key.strip()] = value.strip().strip('"').strip("'")
+    except Exception:
+        return {}
+
+    return values
+
+
+
+def _load_mem0_json(hermes_home: Optional[str | Path] = None) -> dict:
+    """Read $HERMES_HOME/mem0.json if present."""
+    from hermes_constants import get_hermes_home
+
+    home = Path(hermes_home) if hermes_home else get_hermes_home()
+    config_path = home / "mem0.json"
+    if not config_path.exists():
+        return {}
+
+    try:
+        data = json.loads(config_path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+
+def _mem0_package_installed() -> bool:
+    try:
+        import mem0  # noqa: F401
+        return True
+    except ImportError:
+        return False
+
+
+
+def _first_configured_source(*pairs: tuple[str, Any]) -> str:
+    for label, value in pairs:
+        if value not in (None, ""):
+            return label
+    return ""
+
+
+
+def _load_config(hermes_home: Optional[str | Path] = None) -> dict:
+    """Load config from env vars/.env, with $HERMES_HOME/mem0.json overrides."""
+    from hermes_constants import get_hermes_home
+
+    home = Path(hermes_home) if hermes_home else get_hermes_home()
+    env_file = _load_env_file(home)
+
+    def _env(name: str, default: str = "") -> str:
+        return os.environ.get(name, "") or env_file.get(name, default)
 
     codex_defaults = _load_codex_defaults()
     config = {
-        "api_key": os.environ.get("MEM0_API_KEY", ""),
-        "user_id": os.environ.get("MEM0_USER_ID", "hermes-user"),
-        "agent_id": os.environ.get("MEM0_AGENT_ID", "hermes"),
+        "api_key": _env("MEM0_API_KEY", ""),
+        "user_id": _env("MEM0_USER_ID", "hermes-user"),
+        "agent_id": _env("MEM0_AGENT_ID", "hermes"),
         "rerank": True,
         "keyword_search": False,
-        "mode": os.environ.get("MEM0_MODE", ""),
-        "llm_provider": os.environ.get("MEM0_LLM_PROVIDER", "openai"),
-        "llm_api_key": os.environ.get("MEM0_LLM_API_KEY", "") or os.environ.get("OPENAI_API_KEY", "") or codex_defaults["api_key"],
-        "llm_base_url": os.environ.get("MEM0_LLM_BASE_URL", "") or os.environ.get("OPENAI_BASE_URL", "") or codex_defaults["base_url"],
-        "llm_model": os.environ.get("MEM0_LLM_MODEL", "") or codex_defaults["model"] or "gpt-5.4-mini",
-        "llm_reasoning_effort": os.environ.get("MEM0_LLM_REASONING_EFFORT", "") or codex_defaults["reasoning_effort"] or "high",
-        "local_embedder": os.environ.get("MEM0_LOCAL_EMBEDDER", _LOCAL_EMBEDDER),
+        "mode": _env("MEM0_MODE", ""),
+        "llm_provider": _env("MEM0_LLM_PROVIDER", "openai"),
+        "llm_api_key": _env("MEM0_LLM_API_KEY", "") or _env("OPENAI_API_KEY", "") or codex_defaults["api_key"],
+        "llm_base_url": _env("MEM0_LLM_BASE_URL", "") or _env("OPENAI_BASE_URL", "") or codex_defaults["base_url"],
+        "llm_model": _env("MEM0_LLM_MODEL", "") or codex_defaults["model"] or "gpt-5.4-mini",
+        "llm_reasoning_effort": _env("MEM0_LLM_REASONING_EFFORT", "") or codex_defaults["reasoning_effort"] or "high",
+        "local_embedder": _env("MEM0_LOCAL_EMBEDDER", _LOCAL_EMBEDDER),
     }
 
-    config_path = get_hermes_home() / "mem0.json"
-    if config_path.exists():
-        try:
-            file_cfg = json.loads(config_path.read_text(encoding="utf-8"))
-            config.update({k: v for k, v in file_cfg.items() if v is not None and v != ""})
-        except Exception:
-            pass
+    file_cfg = _load_mem0_json(home)
+    config.update({k: v for k, v in file_cfg.items() if v is not None and v != ""})
 
     mode = (config.get("mode") or "").strip().lower()
     if mode not in {_PLATFORM_MODE, _LOCAL_MODE}:
@@ -149,6 +216,58 @@ def _load_config() -> dict:
         config["mode"] = mode
 
     return config
+
+
+
+def get_mem0_runtime_state(hermes_home: Optional[str | Path] = None) -> dict:
+    """Return resolved mem0 config + readiness info for status/doctor output."""
+    from hermes_constants import get_hermes_home
+
+    home = Path(hermes_home) if hermes_home else get_hermes_home()
+    file_cfg = _load_mem0_json(home)
+    env_file = _load_env_file(home)
+    codex_defaults = _load_codex_defaults()
+    config = _load_config(home)
+
+    platform_api_key_source = _first_configured_source(
+        ("mem0.json", file_cfg.get("api_key")),
+        ("MEM0_API_KEY", os.environ.get("MEM0_API_KEY") or env_file.get("MEM0_API_KEY")),
+    )
+    local_llm_api_key_source = _first_configured_source(
+        ("mem0.json", file_cfg.get("llm_api_key")),
+        ("MEM0_LLM_API_KEY", os.environ.get("MEM0_LLM_API_KEY") or env_file.get("MEM0_LLM_API_KEY")),
+        ("OPENAI_API_KEY", os.environ.get("OPENAI_API_KEY") or env_file.get("OPENAI_API_KEY")),
+        ("Codex", codex_defaults.get("api_key")),
+    )
+    local_llm_base_url_source = _first_configured_source(
+        ("mem0.json", file_cfg.get("llm_base_url")),
+        ("MEM0_LLM_BASE_URL", os.environ.get("MEM0_LLM_BASE_URL") or env_file.get("MEM0_LLM_BASE_URL")),
+        ("OPENAI_BASE_URL", os.environ.get("OPENAI_BASE_URL") or env_file.get("OPENAI_BASE_URL")),
+        ("Codex", codex_defaults.get("base_url")),
+    )
+    package_installed = _mem0_package_installed()
+    ready = package_installed and (
+        (config["mode"] == _PLATFORM_MODE and bool(config.get("api_key")))
+        or (config["mode"] == _LOCAL_MODE and bool(config.get("llm_api_key")))
+    )
+
+    return {
+        "mode": config["mode"],
+        "user_id": config.get("user_id", "hermes-user"),
+        "agent_id": config.get("agent_id", "hermes"),
+        "config_path": str(home / "mem0.json"),
+        "package_installed": package_installed,
+        "platform_api_key_configured": bool(config.get("api_key")),
+        "platform_api_key_source": platform_api_key_source,
+        "local_llm_api_key_configured": bool(config.get("llm_api_key")),
+        "local_llm_api_key_source": local_llm_api_key_source,
+        "local_llm_base_url_configured": bool(config.get("llm_base_url")),
+        "local_llm_base_url_source": local_llm_base_url_source,
+        "local_llm_model": config.get("llm_model", "gpt-5.4-mini"),
+        "local_llm_reasoning_effort": config.get("llm_reasoning_effort", "high"),
+        "local_storage_root": str(home / "mem0-local"),
+        "ready": ready,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -237,6 +356,8 @@ class Mem0MemoryProvider(MemoryProvider):
         return "mem0"
 
     def is_available(self) -> bool:
+        if not _mem0_package_installed():
+            return False
         cfg = _load_config()
         mode = cfg.get("mode", _PLATFORM_MODE)
         if mode == _PLATFORM_MODE:
@@ -259,14 +380,12 @@ class Mem0MemoryProvider(MemoryProvider):
 
     def get_config_schema(self):
         return [
-            {"key": "mode", "description": "Backend mode: platform (Mem0 API key) or local (Hermes-managed local mem0)", "default": _LOCAL_MODE, "choices": [_PLATFORM_MODE, _LOCAL_MODE]},
-            {"key": "api_key", "description": "Mem0 Platform API key (required only for platform mode)", "secret": True, "required": False, "env_var": "MEM0_API_KEY", "url": "https://app.mem0.ai"},
-            {"key": "user_id", "description": "User identifier", "default": "hermes-user"},
-            {"key": "agent_id", "description": "Agent identifier", "default": "hermes"},
-            {"key": "rerank", "description": "Enable reranking for recall", "default": "true", "choices": ["true", "false"]},
-            {"key": "llm_model", "description": "Local mode LLM model (OpenAI-compatible)", "default": "gpt-5.4-mini"},
-            {"key": "llm_reasoning_effort", "description": "Local mode reasoning effort", "default": "high", "choices": ["low", "medium", "high"]},
-            {"key": "llm_base_url", "description": "Local mode OpenAI-compatible base URL (falls back to OPENAI_BASE_URL or Codex config)", "default": ""},
+            {"key": "mode", "description": "Backend mode: platform (Mem0 API key) or local (Hermes-managed local mem0)", "default": _PLATFORM_MODE, "choices": [_PLATFORM_MODE, _LOCAL_MODE]},
+            {"key": "api_key", "description": "Mem0 Platform API key", "secret": True, "required": False, "env_var": "MEM0_API_KEY", "url": "https://app.mem0.ai", "when": {"mode": _PLATFORM_MODE}},
+            {"key": "llm_api_key", "description": "Local mode LLM API key (optional if OPENAI_API_KEY or Codex auth is already configured)", "secret": True, "required": False, "env_var": "MEM0_LLM_API_KEY", "when": {"mode": _LOCAL_MODE}},
+            {"key": "llm_model", "description": "Local mode LLM model (OpenAI-compatible)", "default": "gpt-5.4-mini", "when": {"mode": _LOCAL_MODE}},
+            {"key": "llm_reasoning_effort", "description": "Local mode reasoning effort", "default": "high", "choices": ["low", "medium", "high"], "when": {"mode": _LOCAL_MODE}},
+            {"key": "llm_base_url", "description": "Local mode OpenAI-compatible base URL (falls back to OPENAI_BASE_URL or Codex config)", "default": "", "when": {"mode": _LOCAL_MODE}},
         ]
 
     def _build_local_memory(self):

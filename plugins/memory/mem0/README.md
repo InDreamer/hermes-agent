@@ -39,42 +39,56 @@ This is a Route B MVP integration, not a replacement for Hermes' existing memory
 ## Requirements
 
 - `pip install mem0ai`
-- Mem0 API key from [app.mem0.ai](https://app.mem0.ai)
+- **Platform mode:** Mem0 API key from [app.mem0.ai](https://app.mem0.ai)
+- **Local mode:** an OpenAI-compatible LLM key via `MEM0_LLM_API_KEY`, `OPENAI_API_KEY`, or Codex auth
 
 ## Setup
+
+### Interactive setup (recommended)
+
+```bash
+hermes memory setup
+hermes memory status
+hermes doctor
+```
+
+The setup wizard defaults to **platform** mode and only asks for the fields relevant to the
+selected mode.
 
 ### Platform mode
 
 ```bash
 hermes config set memory.provider mem0
-# then set MEM0_API_KEY in ~/.hermes/.env
+printf 'MEM0_API_KEY=***\n' >> "$HERMES_HOME/.env"
 ```
+
+Or use `hermes memory setup` and choose `mem0`.
 
 ### Local mode (works without a Mem0 platform key)
 
 ```bash
-pip install mem0ai
 hermes config set memory.provider mem0
-cat > ~/.hermes/mem0.json <<'JSON'
+cat > "$HERMES_HOME/mem0.json" <<'JSON'
 {
   "mode": "local",
   "llm_model": "gpt-5.4-mini",
   "llm_reasoning_effort": "high"
 }
 JSON
+printf 'OPENAI_API_KEY=your-l...y\n' >> "$HERMES_HOME/.env"
 ```
 
 Local mode reuses `OPENAI_API_KEY` / `OPENAI_BASE_URL` when present, and can also
-fall back to the user's Codex auth/config for the LLM settings.
+fall back to the user's Codex auth/config for LLM auth/base URL defaults.
 
 ## Configuration
 
-Config file: `$HERMES_HOME/mem0.json`
+- Non-secret config: `$HERMES_HOME/mem0.json`
+- Secrets: `$HERMES_HOME/.env`
 
 | Key | Default | Description |
 |-----|---------|-------------|
-| `api_key` | env only | Mem0 Platform API key |
-| `mode` | `platform` | `platform` uses Mem0 API; `local` uses Hermes-managed local mem0 |
+| `mode` | `platform` | `platform` uses the Mem0 API; `local` uses Hermes-managed local mem0 |
 | `user_id` | `hermes-user` | Default fallback user identity when no gateway `user_id` is provided |
 | `agent_id` | `hermes` | Default fallback agent identity when `agent_identity` is not provided |
 | `rerank` | `true` | Enable reranking for recall |
@@ -85,11 +99,19 @@ Config file: `$HERMES_HOME/mem0.json`
 
 Environment variables:
 
-- `MEM0_API_KEY`
+- `MEM0_API_KEY` — platform mode only
+- `MEM0_LLM_API_KEY` — optional explicit local-mode LLM key override
+- `OPENAI_API_KEY` — local-mode fallback LLM key
+- `OPENAI_BASE_URL` — local-mode fallback base URL
 - `MEM0_USER_ID`
 - `MEM0_AGENT_ID`
 
 `mem0.json` overrides individual environment-derived defaults when present.
+
+## Operational checks
+
+- `hermes memory status` shows the resolved mem0 mode, `user_id`, `agent_id`, and mode-specific readiness
+- `hermes doctor` is mode-aware: local mode checks local LLM auth instead of requiring `MEM0_API_KEY`
 
 ## Tools
 

@@ -12,7 +12,7 @@ import os
 import sys
 from pathlib import Path
 
-from hermes_constants import get_hermes_home
+from hermes_constants import display_hermes_home, get_hermes_home
 
 
 # ---------------------------------------------------------------------------
@@ -379,6 +379,42 @@ def _write_env_vars(env_path: Path, env_writes: dict) -> None:
 # Status
 # ---------------------------------------------------------------------------
 
+
+def _mem0_display_path(name: str) -> str:
+    return f"{display_hermes_home()}/{name}"
+
+
+
+def _print_mem0_status_details() -> None:
+    from plugins.memory.mem0 import get_mem0_runtime_state
+
+    state = get_mem0_runtime_state(get_hermes_home())
+
+    print(f"\n  mem0 details:")
+    print(f"    resolved mode: {state['mode']}")
+    print(f"    user_id: {state['user_id']}")
+    print(f"    agent_id: {state['agent_id']}")
+    print(f"    config: {_mem0_display_path('mem0.json')}")
+    print(f"    mem0ai package: {'installed ✓' if state['package_installed'] else 'missing ✗'}")
+
+    if state["mode"] == "platform":
+        key_status = "configured ✓" if state["platform_api_key_configured"] else "missing ✗"
+        source = f" ({state['platform_api_key_source']})" if state["platform_api_key_source"] else ""
+        print(f"    platform API key: {key_status}{source}")
+        return
+
+    auth_status = "configured ✓" if state["local_llm_api_key_configured"] else "missing ✗"
+    auth_source = f" ({state['local_llm_api_key_source']})" if state["local_llm_api_key_source"] else ""
+    base_url = "configured ✓" if state["local_llm_base_url_configured"] else "default/auto"
+    base_url_source = f" ({state['local_llm_base_url_source']})" if state["local_llm_base_url_source"] else ""
+    print(f"    local LLM auth: {auth_status}{auth_source}")
+    print(f"    local base URL: {base_url}{base_url_source}")
+    print(f"    local model: {state['local_llm_model']}")
+    print(f"    local reasoning: {state['local_llm_reasoning_effort']}")
+    print(f"    local storage: {_mem0_display_path('mem0-local')}")
+
+
+
 def cmd_status(args) -> None:
     """Show current memory provider config."""
     from hermes_cli.config import load_config
@@ -408,23 +444,26 @@ def cmd_status(args) -> None:
                         print(f"  Status:    available ✓")
                     else:
                         print(f"  Status:    not available ✗")
-                        schema = p.get_config_schema() if hasattr(p, "get_config_schema") else []
-                        secrets = [f for f in schema if f.get("secret")]
-                        if secrets:
-                            print(f"  Missing:")
-                            for s in secrets:
-                                env_var = s.get("env_var", "")
-                                url = s.get("url", "")
-                                is_set = bool(os.environ.get(env_var))
-                                mark = "✓" if is_set else "✗"
-                                line = f"    {mark} {env_var}"
-                                if url and not is_set:
-                                    line += f"  → {url}"
-                                print(line)
+                        if provider_name != "mem0":
+                            schema = p.get_config_schema() if hasattr(p, "get_config_schema") else []
+                            secrets = [f for f in schema if f.get("secret")]
+                            if secrets:
+                                print(f"  Missing:")
+                                for s in secrets:
+                                    env_var = s.get("env_var", "")
+                                    url = s.get("url", "")
+                                    is_set = bool(os.environ.get(env_var))
+                                    mark = "✓" if is_set else "✗"
+                                    line = f"    {mark} {env_var}"
+                                    if url and not is_set:
+                                        line += f"  → {url}"
+                                    print(line)
+                    if provider_name == "mem0":
+                        _print_mem0_status_details()
                     break
         else:
             print(f"\n  Plugin:    NOT installed ✗")
-            print(f"  Install the '{provider_name}' memory plugin to ~/.hermes/plugins/")
+            print(f"  Install the '{provider_name}' memory plugin to {display_hermes_home()}/plugins/")
 
     providers = _get_available_providers()
     if providers:

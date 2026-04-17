@@ -1,8 +1,9 @@
 """Route B MVP tests for the mem0 memory provider."""
-
 from __future__ import annotations
 
-from plugins.memory.mem0 import Mem0MemoryProvider
+import json
+
+from plugins.memory.mem0 import Mem0MemoryProvider, get_mem0_runtime_state
 
 
 class FakeMem0Client:
@@ -39,6 +40,48 @@ def _make_provider(monkeypatch, client: FakeMem0Client) -> Mem0MemoryProvider:
     )
     monkeypatch.setattr(provider, "_get_client", lambda: client)
     return provider
+
+
+
+def test_get_config_schema_defaults_to_platform_and_uses_when_conditions():
+    schema = Mem0MemoryProvider().get_config_schema()
+    by_key = {field["key"]: field for field in schema}
+
+    assert by_key["mode"]["default"] == "platform"
+    assert by_key["api_key"]["when"] == {"mode": "platform"}
+    assert by_key["llm_api_key"]["when"] == {"mode": "local"}
+    assert by_key["llm_model"]["when"] == {"mode": "local"}
+    assert by_key["llm_reasoning_effort"]["when"] == {"mode": "local"}
+    assert by_key["llm_base_url"]["when"] == {"mode": "local"}
+    assert "user_id" not in by_key
+    assert "agent_id" not in by_key
+    assert "rerank" not in by_key
+
+
+
+def test_runtime_state_reads_local_mode_from_env_file_without_exposing_secret(monkeypatch, tmp_path):
+    home = tmp_path / ".hermes"
+    home.mkdir()
+    (home / ".env").write_text("OPENAI_API_KEY=sk-local-secret\n", encoding="utf-8")
+    (home / "mem0.json").write_text(
+        json.dumps({"mode": "local", "user_id": "user-99", "agent_id": "coder"}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr("plugins.memory.mem0._mem0_package_installed", lambda: True)
+    monkeypatch.setattr(
+        "plugins.memory.mem0._load_codex_defaults",
+        lambda: {"api_key": "", "base_url": "", "model": "gpt-5.4-mini", "reasoning_effort": "high"},
+    )
+
+    state = get_mem0_runtime_state(home)
+
+    assert state["mode"] == "local"
+    assert state["user_id"] == "user-99"
+    assert state["agent_id"] == "coder"
+    assert state["local_llm_api_key_configured"] is True
+    assert state["local_llm_api_key_source"] == "OPENAI_API_KEY"
+    assert state["ready"] is True
+    assert "sk-local-secret" not in json.dumps(state)
 
 
 def test_sync_turn_uses_run_scope(monkeypatch):

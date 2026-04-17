@@ -236,30 +236,50 @@ echo "OPENVIKING_ENDPOINT=http://localhost:1933" >> ~/.hermes/.env
 ### Mem0
 
 Server-side LLM fact extraction with semantic search, reranking, and automatic deduplication.
+Mem0 supports both **platform** mode (Mem0 Cloud) and **local** mode (Hermes-managed local mem0).
 
 | | |
 |---|---|
-| **Best for** | Hands-off memory management — Mem0 handles extraction automatically |
-| **Requires** | `pip install mem0ai` + API key |
-| **Data storage** | Mem0 Cloud |
-| **Cost** | Mem0 pricing |
+| **Best for** | Automatic fact extraction with either Mem0 Cloud or a local OpenAI-compatible backend |
+| **Requires** | `pip install mem0ai`; platform mode needs `MEM0_API_KEY`, local mode needs `MEM0_LLM_API_KEY`, `OPENAI_API_KEY`, or Codex auth |
+| **Data storage** | Mem0 Cloud (`platform`) or Hermes-managed local storage under `$HERMES_HOME/mem0-local` (`local`) |
+| **Cost** | Mem0 pricing (`platform`) or your local LLM/provider cost (`local`) |
 
 **Tools:** `mem0_profile` (all stored memories), `mem0_search` (semantic search + reranking), `mem0_conclude` (store verbatim facts)
 
 **Setup:**
 ```bash
-hermes memory setup    # select "mem0"
-# Or manually:
+hermes memory setup    # select "mem0" (defaults to platform mode)
+# Or manually enable it:
 hermes config set memory.provider mem0
-echo "MEM0_API_KEY=your-key" >> ~/.hermes/.env
+printf 'MEM0_API_KEY=***\n' >> "$HERMES_HOME/.env"
 ```
 
-**Config:** `$HERMES_HOME/mem0.json`
+**Local mode (no Mem0 platform key required):**
+```bash
+hermes config set memory.provider mem0
+cat > "$HERMES_HOME/mem0.json" <<'JSON'
+{
+  "mode": "local",
+  "llm_model": "gpt-5.4-mini",
+  "llm_reasoning_effort": "high"
+}
+JSON
+printf 'OPENAI_API_KEY=***\n' >> "$HERMES_HOME/.env"
+```
+
+**Config:** non-secret settings live in `$HERMES_HOME/mem0.json`; secrets stay in `$HERMES_HOME/.env`.
 
 | Key | Default | Description |
 |-----|---------|-------------|
-| `user_id` | `hermes-user` | User identifier |
-| `agent_id` | `hermes` | Agent identifier |
+| `mode` | `platform` | `platform` uses Mem0 Cloud; `local` uses Hermes-managed local mem0 |
+| `user_id` | `hermes-user` | Default fallback user identifier |
+| `agent_id` | `hermes` | Default fallback agent identifier |
+| `llm_model` | `gpt-5.4-mini` | Local-mode OpenAI-compatible model |
+| `llm_reasoning_effort` | `high` | Local-mode reasoning effort |
+| `llm_base_url` | `OPENAI_BASE_URL`/Codex | Local-mode OpenAI-compatible base URL |
+
+**Checks:** `hermes memory status` and `hermes doctor` both report mem0's resolved mode plus mode-specific readiness without printing raw secrets.
 
 ---
 

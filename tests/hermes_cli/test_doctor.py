@@ -1,5 +1,6 @@
 """Tests for hermes_cli.doctor."""
 
+import json
 import os
 import sys
 import types
@@ -170,6 +171,17 @@ class TestDoctorMemoryProviderSection:
         (home / "config.yaml").write_text(yaml.dump(config))
         return home
 
+    def _clear_mem0_local_env(self, monkeypatch):
+        for key in (
+            "MEM0_API_KEY",
+            "MEM0_MODE",
+            "MEM0_LLM_API_KEY",
+            "MEM0_LLM_BASE_URL",
+            "OPENAI_API_KEY",
+            "OPENAI_BASE_URL",
+        ):
+            monkeypatch.delenv(key, raising=False)
+
     def _run_doctor_and_capture(self, monkeypatch, tmp_path, provider=""):
         """Run doctor and capture stdout."""
         home = self._make_hermes_home(tmp_path, provider)
@@ -223,6 +235,92 @@ class TestDoctorMemoryProviderSection:
         out = self._run_doctor_and_capture(monkeypatch, tmp_path, provider="mem0")
         assert "Memory Provider" in out
         assert "Built-in memory active" not in out
+
+    def test_mem0_local_mode_uses_local_auth_check(self, monkeypatch, tmp_path):
+        self._clear_mem0_local_env(monkeypatch)
+        home = self._make_hermes_home(tmp_path, provider="mem0")
+        project = tmp_path / "project"
+        project.mkdir(exist_ok=True)
+        (home / "mem0.json").write_text(
+            json.dumps({"mode": "local", "user_id": "user-42", "agent_id": "coder"}),
+            encoding="utf-8",
+        )
+        (home / ".env").write_text("OPENAI_API_KEY=sk-local-secret\n", encoding="utf-8")
+
+        monkeypatch.setenv("HERMES_HOME", str(home))
+        monkeypatch.setattr(doctor_mod, "HERMES_HOME", home)
+        monkeypatch.setattr(doctor_mod, "PROJECT_ROOT", project)
+        monkeypatch.setattr(doctor_mod, "_DHH", str(home))
+        monkeypatch.setitem(
+            sys.modules,
+            "model_tools",
+            types.SimpleNamespace(check_tool_availability=lambda *a, **kw: ([], []), TOOLSET_REQUIREMENTS={}),
+        )
+        monkeypatch.setattr("plugins.memory.mem0._mem0_package_installed", lambda: True)
+        monkeypatch.setattr(
+            "plugins.memory.mem0._load_codex_defaults",
+            lambda: {"api_key": "", "base_url": "", "model": "gpt-5.4-mini", "reasoning_effort": "high"},
+        )
+
+        try:
+            from hermes_cli import auth as _auth_mod
+            monkeypatch.setattr(_auth_mod, "get_nous_auth_status", lambda: {})
+            monkeypatch.setattr(_auth_mod, "get_codex_auth_status", lambda: {})
+        except Exception:
+            pass
+
+        import io, contextlib
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            doctor_mod.run_doctor(Namespace(fix=False))
+        out = buf.getvalue()
+
+        assert "Mem0 local mode ready" in out
+        assert "source=OPENAI_API_KEY" in out
+        assert "Mem0 local base URL using OPENAI_BASE_URL/Codex/default if available" in out
+        assert "Mem0 Platform API key not set" not in out
+
+    def test_mem0_local_mode_missing_auth_reports_local_specific_failure(self, monkeypatch, tmp_path):
+        self._clear_mem0_local_env(monkeypatch)
+        home = self._make_hermes_home(tmp_path, provider="mem0")
+        project = tmp_path / "project"
+        project.mkdir(exist_ok=True)
+        (home / "mem0.json").write_text(
+            json.dumps({"mode": "local", "user_id": "user-42", "agent_id": "coder"}),
+            encoding="utf-8",
+        )
+        (home / ".env").write_text("", encoding="utf-8")
+
+        monkeypatch.setenv("HERMES_HOME", str(home))
+        monkeypatch.setattr(doctor_mod, "HERMES_HOME", home)
+        monkeypatch.setattr(doctor_mod, "PROJECT_ROOT", project)
+        monkeypatch.setattr(doctor_mod, "_DHH", str(home))
+        monkeypatch.setitem(
+            sys.modules,
+            "model_tools",
+            types.SimpleNamespace(check_tool_availability=lambda *a, **kw: ([], []), TOOLSET_REQUIREMENTS={}),
+        )
+        monkeypatch.setattr("plugins.memory.mem0._mem0_package_installed", lambda: True)
+        monkeypatch.setattr(
+            "plugins.memory.mem0._load_codex_defaults",
+            lambda: {"api_key": "", "base_url": "", "model": "gpt-5.4-mini", "reasoning_effort": "high"},
+        )
+
+        try:
+            from hermes_cli import auth as _auth_mod
+            monkeypatch.setattr(_auth_mod, "get_nous_auth_status", lambda: {})
+            monkeypatch.setattr(_auth_mod, "get_codex_auth_status", lambda: {})
+        except Exception:
+            pass
+
+        import io, contextlib
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            doctor_mod.run_doctor(Namespace(fix=False))
+        out = buf.getvalue()
+
+        assert "Mem0 local LLM auth not set" in out
+        assert "Mem0 Platform API key not set" not in out
 
 
 def test_run_doctor_termux_treats_docker_and_browser_warnings_as_expected(monkeypatch, tmp_path):

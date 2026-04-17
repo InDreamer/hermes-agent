@@ -914,15 +914,37 @@ def run_doctor(args):
             check_warn("Honcho check failed", str(_e))
     elif _active_memory_provider == "mem0":
         try:
-            from plugins.memory.mem0 import _load_config as _load_mem0_config
-            mem0_cfg = _load_mem0_config()
-            mem0_key = mem0_cfg.get("api_key", "")
-            if mem0_key:
-                check_ok("Mem0 API key configured")
-                check_info(f"user_id={mem0_cfg.get('user_id', '?')}  agent_id={mem0_cfg.get('agent_id', '?')}")
+            from plugins.memory.mem0 import get_mem0_runtime_state
+
+            mem0_state = get_mem0_runtime_state(HERMES_HOME)
+            detail = f"mode={mem0_state['mode']} user_id={mem0_state['user_id']} agent_id={mem0_state['agent_id']}"
+
+            if not mem0_state["package_installed"]:
+                check_fail("mem0ai not installed", "pip install mem0ai")
+                issues.append("Mem0 is set as memory provider but mem0ai is not installed")
+            elif mem0_state["mode"] == "platform":
+                if mem0_state["platform_api_key_configured"]:
+                    source = f" source={mem0_state['platform_api_key_source']}" if mem0_state["platform_api_key_source"] else ""
+                    check_ok("Mem0 platform mode ready", f"{detail}{source}")
+                else:
+                    check_fail("Mem0 Platform API key not set", f"set MEM0_API_KEY in {_DHH}/.env or run hermes memory setup")
+                    issues.append("Mem0 platform mode is active but MEM0_API_KEY is missing")
             else:
-                check_fail("Mem0 API key not set", "(set MEM0_API_KEY in .env or run hermes memory setup)")
-                issues.append("Mem0 is set as memory provider but API key is missing")
+                if mem0_state["local_llm_api_key_configured"]:
+                    source = f" source={mem0_state['local_llm_api_key_source']}" if mem0_state["local_llm_api_key_source"] else ""
+                    check_ok("Mem0 local mode ready", f"{detail}{source}")
+                else:
+                    check_fail("Mem0 local LLM auth not set", "set MEM0_LLM_API_KEY or OPENAI_API_KEY, or log into Codex")
+                    issues.append("Mem0 local mode is active but no local LLM API key was resolved")
+
+                if mem0_state["local_llm_base_url_configured"]:
+                    source = f" ({mem0_state['local_llm_base_url_source']})" if mem0_state["local_llm_base_url_source"] else ""
+                    check_info(f"Mem0 local base URL configured{source}")
+                else:
+                    check_info("Mem0 local base URL using OPENAI_BASE_URL/Codex/default if available")
+                check_info(
+                    f"Mem0 local model={mem0_state['local_llm_model']} reasoning={mem0_state['local_llm_reasoning_effort']}"
+                )
         except ImportError:
             check_fail("Mem0 plugin not loadable", "pip install mem0ai")
             issues.append("Mem0 is set as memory provider but mem0ai is not installed")
