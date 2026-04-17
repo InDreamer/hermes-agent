@@ -25,6 +25,9 @@ from typing import Dict, Any, List, Optional, Union
 from agent.auxiliary_client import async_call_llm, extract_content_or_reasoning
 MAX_SESSION_CHARS = 100_000
 MAX_SUMMARY_TOKENS = 10000
+# Hard cap per matched session so gateway turns don't stall for minutes when
+# auxiliary summarization backends are slow or timing out.
+SESSION_SUMMARIZATION_TIMEOUT = 60.0
 
 
 def _format_timestamp(ts: Union[int, float, str, None]) -> str:
@@ -417,7 +420,10 @@ def session_search(
         async def _summarize_all() -> List[Union[str, Exception]]:
             """Summarize all sessions in parallel."""
             coros = [
-                _summarize_session(text, query, meta)
+                asyncio.wait_for(
+                    _summarize_session(text, query, meta),
+                    timeout=SESSION_SUMMARIZATION_TIMEOUT,
+                )
                 for _, _, text, meta in tasks
             ]
             return await asyncio.gather(*coros, return_exceptions=True)
@@ -444,6 +450,12 @@ def session_search(
         summaries = []
         for (session_id, match_info, conversation_text, _), result in zip(tasks, results):
             if isinstance(result, Exception):
+                if isinstance(result, asyncio.TimeoutError):
+                    logging.warning(
+                        "Session %s summarization hit %.1fs cap; using raw preview fallback",
+                        session_id,
+                        SESSION_SUMMARIZATION_TIMEOUT,
+                    )
                 logging.warning(
                     "Failed to summarize session %s: %s",
                     session_id, result, exc_info=True,

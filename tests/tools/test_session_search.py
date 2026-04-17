@@ -318,3 +318,39 @@ class TestSessionSearch:
         assert result["count"] == 0
         assert result["results"] == []
         assert result["sessions_searched"] == 0
+
+    def test_summary_timeout_falls_back_to_raw_preview(self, monkeypatch):
+        """Slow per-session summaries should degrade to raw previews, not hang the tool."""
+        import asyncio
+        from unittest.mock import MagicMock, patch as _patch
+        from tools.session_search_tool import session_search
+
+        mock_db = MagicMock()
+        mock_db.search_messages.return_value = [
+            {"session_id": "sid_1", "content": "match", "source": "feishu",
+             "session_started": 1709500000, "model": "gpt-5.4"},
+        ]
+        mock_db.get_session.return_value = {"parent_session_id": None}
+        mock_db.get_messages_as_conversation.return_value = [
+            {"role": "user", "content": "We were integrating mem0 memory recall."},
+            {"role": "assistant", "content": "Investigating Route B integration details."},
+        ]
+
+        async def _slow_summary(*_args, **_kwargs):
+            await asyncio.sleep(0.05)
+            return "should time out first"
+
+        monkeypatch.setattr(
+            "tools.session_search_tool.SESSION_SUMMARIZATION_TIMEOUT",
+            0.01,
+        )
+
+        with _patch("tools.session_search_tool._summarize_session", side_effect=_slow_summary):
+            result = json.loads(session_search(query="mem0", db=mock_db))
+
+        assert result["success"] is True
+        assert result["count"] == 1
+        assert result["results"][0]["session_id"] == "sid_1"
+        assert result["results"][0]["summary"].startswith(
+            "[Raw preview — summarization unavailable]"
+        )
