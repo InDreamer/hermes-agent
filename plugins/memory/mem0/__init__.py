@@ -16,6 +16,7 @@ Or via $HERMES_HOME/mem0.json.
 from __future__ import annotations
 
 import json
+import importlib.util
 import logging
 import os
 import threading
@@ -31,6 +32,11 @@ logger = logging.getLogger(__name__)
 # for _BREAKER_COOLDOWN_SECS to avoid hammering a down server.
 _BREAKER_THRESHOLD = 5
 _BREAKER_COOLDOWN_SECS = 120
+
+
+def _mem0_sdk_available() -> bool:
+    """Return True when the mem0 SDK is importable in the current environment."""
+    return importlib.util.find_spec("mem0") is not None
 
 
 # ---------------------------------------------------------------------------
@@ -141,7 +147,7 @@ class Mem0MemoryProvider(MemoryProvider):
 
     def is_available(self) -> bool:
         cfg = _load_config()
-        return bool(cfg.get("api_key"))
+        return bool(cfg.get("api_key")) and _mem0_sdk_available()
 
     def save_config(self, values, hermes_home):
         """Write config to $HERMES_HOME/mem0.json."""

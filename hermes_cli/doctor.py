@@ -914,17 +914,41 @@ def run_doctor(args):
             check_warn("Honcho check failed", str(_e))
     elif _active_memory_provider == "mem0":
         try:
-            from plugins.memory.mem0 import _load_config as _load_mem0_config
+            from plugins.memory.mem0 import (
+                Mem0MemoryProvider,
+                _load_config as _load_mem0_config,
+                _mem0_sdk_available,
+            )
             mem0_cfg = _load_mem0_config()
             mem0_key = mem0_cfg.get("api_key", "")
+            if _mem0_sdk_available():
+                check_ok("mem0ai installed")
+            else:
+                install_cmd = f"{_python_install_cmd()} 'hermes-agent[mem0]'"
+                check_fail("mem0ai not installed", install_cmd)
+                issues.append("Mem0 is set as memory provider but mem0ai is not installed")
             if mem0_key:
                 check_ok("Mem0 API key configured")
                 check_info(f"user_id={mem0_cfg.get('user_id', '?')}  agent_id={mem0_cfg.get('agent_id', '?')}")
+                if _mem0_sdk_available():
+                    try:
+                        _provider = Mem0MemoryProvider()
+                        _provider.initialize(
+                            session_id="doctor",
+                            platform="cli",
+                            hermes_home=str(HERMES_HOME),
+                        )
+                        _provider._get_client()
+                        check_ok("Mem0 connected")
+                    except Exception as _e:
+                        check_fail("Mem0 connection failed", str(_e))
+                        issues.append(f"Mem0 unreachable: {_e}")
             else:
                 check_fail("Mem0 API key not set", "(set MEM0_API_KEY in .env or run hermes memory setup)")
                 issues.append("Mem0 is set as memory provider but API key is missing")
         except ImportError:
-            check_fail("Mem0 plugin not loadable", "pip install mem0ai")
+            install_cmd = f"{_python_install_cmd()} 'hermes-agent[mem0]'"
+            check_fail("Mem0 plugin not loadable", install_cmd)
             issues.append("Mem0 is set as memory provider but mem0ai is not installed")
         except Exception as _e:
             check_warn("Mem0 check failed", str(_e))

@@ -206,6 +206,24 @@ class TestMem0ResponseUnwrapping:
 class TestMem0Defaults:
     """Ensure we don't break existing users' defaults."""
 
+    def test_is_available_requires_sdk(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("MEM0_API_KEY", "test-key")
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        monkeypatch.setattr("plugins.memory.mem0._mem0_sdk_available", lambda: False)
+
+        provider = Mem0MemoryProvider()
+
+        assert provider.is_available() is False
+
+    def test_is_available_with_key_and_sdk(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("MEM0_API_KEY", "test-key")
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        monkeypatch.setattr("plugins.memory.mem0._mem0_sdk_available", lambda: True)
+
+        provider = Mem0MemoryProvider()
+
+        assert provider.is_available() is True
+
     def test_default_user_id_hermes_user(self, monkeypatch, tmp_path):
         monkeypatch.setenv("MEM0_API_KEY", "test-key")
         monkeypatch.delenv("MEM0_USER_ID", raising=False)

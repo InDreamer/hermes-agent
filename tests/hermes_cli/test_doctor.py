@@ -224,6 +224,27 @@ class TestDoctorMemoryProviderSection:
         assert "Memory Provider" in out
         assert "Built-in memory active" not in out
 
+    def test_mem0_missing_sdk_is_reported_even_with_api_key(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("MEM0_API_KEY", "test-key")
+        import plugins.memory.mem0 as mem0_mod
+        monkeypatch.setattr(mem0_mod, "_mem0_sdk_available", lambda: False)
+
+        out = self._run_doctor_and_capture(monkeypatch, tmp_path, provider="mem0")
+
+        assert "mem0ai not installed" in out
+        assert "Mem0 API key configured" in out
+
+    def test_mem0_connection_failure_is_reported(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("MEM0_API_KEY", "test-key")
+        import plugins.memory.mem0 as mem0_mod
+        monkeypatch.setattr(mem0_mod, "_mem0_sdk_available", lambda: True)
+        monkeypatch.setattr(mem0_mod.Mem0MemoryProvider, "_get_client", lambda self: (_ for _ in ()).throw(ValueError("invalid key")))
+
+        out = self._run_doctor_and_capture(monkeypatch, tmp_path, provider="mem0")
+
+        assert "Mem0 API key configured" in out
+        assert "Mem0 connection failed" in out
+
 
 def test_run_doctor_termux_treats_docker_and_browser_warnings_as_expected(monkeypatch, tmp_path):
     helper = TestDoctorMemoryProviderSection()
