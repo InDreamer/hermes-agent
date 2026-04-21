@@ -4934,6 +4934,27 @@ class AIAgent:
         )
         return bool(streamed) and streamed == visible_content
 
+    def _format_interim_commentary(
+        self,
+        assistant_msg: Dict[str, Any],
+        visible: str,
+        *,
+        already_streamed: bool,
+    ) -> tuple[str, bool]:
+        """Return user-facing interim commentary text and delivery hint."""
+        if (
+            self.api_mode == "codex_responses"
+            and isinstance(assistant_msg, dict)
+            and assistant_msg.get("finish_reason") == "incomplete"
+        ):
+            if already_streamed:
+                # The visible text already reached the user via streaming.
+                # Send a short explicit status update instead of silently
+                # segment-breaking so the turn reads as still in progress.
+                return "处理中...", False
+            return f"处理中：{visible}", already_streamed
+        return visible, already_streamed
+
     def _emit_interim_assistant_message(self, assistant_msg: Dict[str, Any]) -> None:
         """Surface a real mid-turn assistant commentary message to the UI layer."""
         cb = getattr(self, "interim_assistant_callback", None)
@@ -4944,6 +4965,11 @@ class AIAgent:
         if not visible or visible == "(empty)":
             return
         already_streamed = self._interim_content_was_streamed(visible)
+        visible, already_streamed = self._format_interim_commentary(
+            assistant_msg,
+            visible,
+            already_streamed=already_streamed,
+        )
         try:
             cb(visible, already_streamed=already_streamed)
         except Exception:

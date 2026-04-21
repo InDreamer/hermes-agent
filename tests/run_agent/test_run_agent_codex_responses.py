@@ -777,6 +777,51 @@ def test_interim_commentary_is_not_marked_already_streamed_without_callbacks(mon
     }
 
 
+def test_codex_incomplete_interim_commentary_gets_processing_prefix(monkeypatch):
+    agent = _build_agent(monkeypatch)
+    observed = {}
+
+    agent.interim_assistant_callback = lambda text, *, already_streamed=False: observed.update(
+        {"text": text, "already_streamed": already_streamed}
+    )
+
+    agent._emit_interim_assistant_message(
+        {
+            "role": "assistant",
+            "content": "I'll inspect the repository first.",
+            "finish_reason": "incomplete",
+        }
+    )
+
+    assert observed == {
+        "text": "处理中：I'll inspect the repository first.",
+        "already_streamed": False,
+    }
+
+
+def test_streamed_codex_incomplete_interim_commentary_emits_processing_status(monkeypatch):
+    agent = _build_agent(monkeypatch)
+    observed = {}
+
+    agent._current_streamed_assistant_text = "I'll inspect the repository first."
+    agent.interim_assistant_callback = lambda text, *, already_streamed=False: observed.update(
+        {"text": text, "already_streamed": already_streamed}
+    )
+
+    agent._emit_interim_assistant_message(
+        {
+            "role": "assistant",
+            "content": "I'll inspect the repository first.",
+            "finish_reason": "incomplete",
+        }
+    )
+
+    assert observed == {
+        "text": "处理中...",
+        "already_streamed": False,
+    }
+
+
 def test_interim_commentary_is_not_marked_already_streamed_when_stream_callback_fails(monkeypatch):
     agent = _build_agent(monkeypatch)
     observed = {}
