@@ -43,7 +43,7 @@ import fire
 from datetime import datetime
 from pathlib import Path
 
-from hermes_constants import get_hermes_home
+from hermes_constants import get_hermes_home, reasoning_effort_from_config
 
 # Load .env from ~/.hermes/.env first, then project root as dev fallback.
 # User-managed env files should override stale shell exports on restart.
@@ -6326,6 +6326,10 @@ class AIAgent:
                         "enabled": True,
                         "effort": "medium"
                     }
+        elif self._supports_reasoning_effort_param():
+            effort = reasoning_effort_from_config(self.reasoning_config)
+            if effort is not None:
+                api_kwargs["reasoning_effort"] = effort
 
         # Nous Portal product attribution
         if _is_nous:
@@ -6392,6 +6396,19 @@ class AIAgent:
             "qwen/qwen3",
         )
         return any(model.startswith(prefix) for prefix in reasoning_model_prefixes)
+
+    def _supports_reasoning_effort_param(self) -> bool:
+        """Return True when this chat-completions route can accept reasoning_effort."""
+        if self.api_mode in ("codex_responses", "anthropic_messages"):
+            return False
+        if self._supports_reasoning_extra_body():
+            return False
+
+        model = (self.model or "").lower()
+        if model.startswith(("gpt-5", "o1", "o3", "o4")):
+            return True
+
+        return "api.openai.com" in self._base_url_lower and "openrouter" not in self._base_url_lower
 
     def _github_models_reasoning_extra_body(self) -> dict | None:
         """Format reasoning payload for GitHub Models/OpenAI-compatible routes."""

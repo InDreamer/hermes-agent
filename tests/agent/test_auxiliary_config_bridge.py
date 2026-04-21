@@ -262,16 +262,20 @@ class TestDefaultConfigShape:
         vision = DEFAULT_CONFIG["auxiliary"]["vision"]
         assert "provider" in vision
         assert "model" in vision
+        assert "reasoning_effort" in vision
         assert vision["provider"] == "auto"
         assert vision["model"] == ""
+        assert vision["reasoning_effort"] == ""
 
     def test_web_extract_task_structure(self):
         from hermes_cli.config import DEFAULT_CONFIG
         web = DEFAULT_CONFIG["auxiliary"]["web_extract"]
         assert "provider" in web
         assert "model" in web
+        assert "reasoning_effort" in web
         assert web["provider"] == "auto"
         assert web["model"] == ""
+        assert web["reasoning_effort"] == ""
 
 
 # ── CLI defaults parity ─────────────────────────────────────────────────────

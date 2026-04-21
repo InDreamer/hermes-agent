@@ -435,6 +435,7 @@ DEFAULT_CONFIG = {
             "model": "",           # e.g. "google/gemini-2.5-flash", "gpt-4o"
             "base_url": "",        # direct OpenAI-compatible endpoint (takes precedence over provider)
             "api_key": "",         # API key for base_url (falls back to OPENAI_API_KEY)
+            "reasoning_effort": "",  # "none", "minimal", "low", "medium", "high", "xhigh"
             "timeout": 120,        # seconds — LLM API call timeout; vision payloads need generous timeout
             "download_timeout": 30,  # seconds — image HTTP download timeout; increase for slow connections
         },
@@ -443,6 +444,7 @@ DEFAULT_CONFIG = {
             "model": "",
             "base_url": "",
             "api_key": "",
+            "reasoning_effort": "",
             "timeout": 360,        # seconds (6min) — per-attempt LLM summarization timeout; increase for slow local models
         },
         "compression": {
@@ -450,6 +452,7 @@ DEFAULT_CONFIG = {
             "model": "",
             "base_url": "",
             "api_key": "",
+            "reasoning_effort": "",
             "timeout": 120,        # seconds — compression summarises large contexts; increase for local models
         },
         "session_search": {
@@ -457,6 +460,7 @@ DEFAULT_CONFIG = {
             "model": "",
             "base_url": "",
             "api_key": "",
+            "reasoning_effort": "",
             "timeout": 30,
         },
         "skills_hub": {
@@ -464,6 +468,7 @@ DEFAULT_CONFIG = {
             "model": "",
             "base_url": "",
             "api_key": "",
+            "reasoning_effort": "",
             "timeout": 30,
         },
         "approval": {
@@ -471,6 +476,7 @@ DEFAULT_CONFIG = {
             "model": "",           # fast/cheap model recommended (e.g. gemini-flash, haiku)
             "base_url": "",
             "api_key": "",
+            "reasoning_effort": "",
             "timeout": 30,
         },
         "mcp": {
@@ -478,6 +484,7 @@ DEFAULT_CONFIG = {
             "model": "",
             "base_url": "",
             "api_key": "",
+            "reasoning_effort": "",
             "timeout": 30,
         },
         "flush_memories": {
@@ -485,6 +492,7 @@ DEFAULT_CONFIG = {
             "model": "",
             "base_url": "",
             "api_key": "",
+            "reasoning_effort": "",
             "timeout": 30,
         },
     },
@@ -700,7 +708,7 @@ DEFAULT_CONFIG = {
     },
 
     # Config schema version - bump this when adding new required fields
-    "_config_version": 17,
+    "_config_version": 18,
 }
 
 # =============================================================================

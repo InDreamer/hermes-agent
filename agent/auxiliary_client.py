@@ -47,7 +47,11 @@ from openai import OpenAI
 
 from agent.credential_pool import load_pool
 from hermes_cli.config import get_hermes_home
-from hermes_constants import OPENROUTER_BASE_URL
+from hermes_constants import (
+    OPENROUTER_BASE_URL,
+    parse_reasoning_effort,
+    reasoning_effort_from_config,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -2113,6 +2117,65 @@ def _get_task_timeout(task: str, default: float = _DEFAULT_AUX_TIMEOUT) -> float
     return default
 
 
+def _get_task_reasoning_effort(task: str | None) -> str | None:
+    """Read auxiliary.<task>.reasoning_effort from config.yaml.
+
+    Returns a normalized effort string ("none", "low", ...) or None when the
+    task has no explicit override configured.
+    """
+    if not task:
+        return None
+    try:
+        from hermes_cli.config import load_config
+
+        config = load_config()
+    except ImportError:
+        return None
+
+    aux = config.get("auxiliary", {}) if isinstance(config, dict) else {}
+    task_config = aux.get(task, {}) if isinstance(aux, dict) else {}
+    if not isinstance(task_config, dict):
+        return None
+
+    raw = str(task_config.get("reasoning_effort", "") or "").strip()
+    if not raw:
+        return None
+
+    parsed = parse_reasoning_effort(raw)
+    if parsed is None:
+        logger.warning(
+            "Unknown auxiliary.%s.reasoning_effort '%s'; omitting reasoning override",
+            task,
+            raw,
+        )
+        return None
+    return reasoning_effort_from_config(parsed)
+
+
+def _github_aux_reasoning_payload(effort: str) -> dict | None:
+    """Format reasoning payload for GitHub Models/Copilot chat routes."""
+    try:
+        from hermes_cli.models import github_model_reasoning_efforts
+    except Exception:
+        return None
+
+    # Auxiliary routes do not currently expose the concrete model catalog here,
+    # so we clamp using the default GPT-5 family support set when available.
+    supported = github_model_reasoning_efforts("gpt-5.4")
+    if not supported:
+        supported = ["low", "medium", "high"]
+
+    if effort == "none":
+        return None
+    if effort == "xhigh" and "high" in supported:
+        effort = "high"
+    elif effort == "minimal" and "low" in supported:
+        effort = "low"
+    elif effort not in supported:
+        effort = "medium" if "medium" in supported else supported[0]
+    return {"effort": effort}
+
+
 # ---------------------------------------------------------------------------
 # Anthropic-compatible endpoint detection + image block conversion
 # ---------------------------------------------------------------------------
@@ -2186,12 +2249,14 @@ def _build_call_kwargs(
     provider: str,
     model: str,
     messages: list,
+    task: str | None = None,
     temperature: Optional[float] = None,
     max_tokens: Optional[int] = None,
     tools: Optional[list] = None,
     timeout: float = 30.0,
     extra_body: Optional[dict] = None,
     base_url: Optional[str] = None,
+    client_base_url: Optional[str] = None,
 ) -> dict:
     """Build kwargs for .chat.completions.create() with model/provider adjustments."""
     kwargs: Dict[str, Any] = {
@@ -2220,7 +2285,28 @@ def _build_call_kwargs(
 
     # Provider-specific extra_body
     merged_extra = dict(extra_body or {})
-    if provider == "nous" or auxiliary_is_nous:
+    route_base = str(client_base_url or base_url or "").lower()
+    is_openrouter = provider == "openrouter" or "openrouter" in route_base
+    is_nous = provider == "nous" or "nousresearch" in route_base
+    is_github = "models.github.ai" in route_base or "api.githubcopilot.com" in route_base
+
+    effort = _get_task_reasoning_effort(task)
+    if effort:
+        if is_openrouter or is_nous or is_github:
+            if is_github:
+                payload = _github_aux_reasoning_payload(effort)
+                if payload is not None:
+                    merged_extra["reasoning"] = payload
+            elif is_nous and effort == "none":
+                pass
+            elif effort == "none":
+                merged_extra["reasoning"] = {"enabled": False}
+            else:
+                merged_extra["reasoning"] = {"enabled": True, "effort": effort}
+        else:
+            kwargs["reasoning_effort"] = effort
+
+    if is_nous:
         merged_extra.setdefault("tags", []).extend(["product=hermes-agent"])
     if merged_extra:
         kwargs["extra_body"] = merged_extra
@@ -2368,14 +2454,15 @@ def call_llm(
                      task, resolved_provider or "auto", final_model or "default",
                      f" at {_base_info}" if _base_info and "openrouter" not in _base_info else "")
 
+    _client_base = str(getattr(client, "base_url", "") or "")
     kwargs = _build_call_kwargs(
         resolved_provider, final_model, messages,
+        task=task,
         temperature=temperature, max_tokens=max_tokens,
         tools=tools, timeout=effective_timeout, extra_body=extra_body,
-        base_url=resolved_base_url)
+        base_url=resolved_base_url, client_base_url=_client_base)
 
     # Convert image blocks for Anthropic-compatible endpoints (e.g. MiniMax)
-    _client_base = str(getattr(client, "base_url", "") or "")
     if _is_anthropic_compat_endpoint(resolved_provider, _client_base):
         kwargs["messages"] = _convert_openai_images_to_anthropic(kwargs["messages"])
 
@@ -2424,9 +2511,11 @@ def call_llm(
             if fb_client is not None:
                 fb_kwargs = _build_call_kwargs(
                     fb_label, fb_model, messages,
+                    task=task,
                     temperature=temperature, max_tokens=max_tokens,
                     tools=tools, timeout=effective_timeout,
-                    extra_body=extra_body)
+                    extra_body=extra_body,
+                    client_base_url=str(getattr(fb_client, "base_url", "") or ""))
                 return _validate_llm_response(
                     fb_client.chat.completions.create(**fb_kwargs), task)
         raise
@@ -2561,14 +2650,15 @@ async def async_call_llm(
 
     effective_timeout = timeout if timeout is not None else _get_task_timeout(task)
 
+    _client_base = str(getattr(client, "base_url", "") or "")
     kwargs = _build_call_kwargs(
         resolved_provider, final_model, messages,
+        task=task,
         temperature=temperature, max_tokens=max_tokens,
         tools=tools, timeout=effective_timeout, extra_body=extra_body,
-        base_url=resolved_base_url)
+        base_url=resolved_base_url, client_base_url=_client_base)
 
     # Convert image blocks for Anthropic-compatible endpoints (e.g. MiniMax)
-    _client_base = str(getattr(client, "base_url", "") or "")
     if _is_anthropic_compat_endpoint(resolved_provider, _client_base):
         kwargs["messages"] = _convert_openai_images_to_anthropic(kwargs["messages"])
 
@@ -2602,9 +2692,11 @@ async def async_call_llm(
             if fb_client is not None:
                 fb_kwargs = _build_call_kwargs(
                     fb_label, fb_model, messages,
+                    task=task,
                     temperature=temperature, max_tokens=max_tokens,
                     tools=tools, timeout=effective_timeout,
-                    extra_body=extra_body)
+                    extra_body=extra_body,
+                    client_base_url=str(getattr(fb_client, "base_url", "") or ""))
                 # Convert sync fallback client to async
                 async_fb, async_fb_model = _to_async_client(fb_client, fb_model or "")
                 if async_fb_model and async_fb_model != fb_kwargs.get("model"):

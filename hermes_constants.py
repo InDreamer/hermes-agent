@@ -158,6 +158,28 @@ def parse_reasoning_effort(effort: str) -> dict | None:
     return None
 
 
+def reasoning_effort_from_config(
+    reasoning_config: dict | None,
+    *,
+    default: str | None = None,
+) -> str | None:
+    """Convert a normalized reasoning config dict into an effort string.
+
+    Examples:
+      {"enabled": False} -> "none"
+      {"enabled": True, "effort": "high"} -> "high"
+      None -> default
+    """
+    if not isinstance(reasoning_config, dict):
+        return default
+    if reasoning_config.get("enabled") is False:
+        return "none"
+    effort = str(reasoning_config.get("effort", "") or "").strip().lower()
+    if effort in VALID_REASONING_EFFORTS:
+        return effort
+    return default
+
+
 def is_termux() -> bool:
     """Return True when running inside a Termux (Android) environment.
 

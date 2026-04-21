@@ -890,3 +890,16 @@ class TestReasoningEffortDefaults:
         agent.reasoning_config = {"enabled": True, "effort": "medium"}
         kwargs = agent._build_api_kwargs([{"role": "user", "content": "hi"}])
         assert kwargs["extra_body"]["reasoning"]["effort"] == "medium"
+
+    def test_custom_gpt5_uses_reasoning_effort_param(self, monkeypatch):
+        agent = _make_agent(
+            monkeypatch,
+            "custom",
+            base_url="https://api.example.com/v1",
+            model="gpt-5.4",
+        )
+        agent.api_mode = "chat_completions"
+        agent.reasoning_config = {"enabled": True, "effort": "high"}
+        kwargs = agent._build_api_kwargs([{"role": "user", "content": "hi"}])
+        assert kwargs["reasoning_effort"] == "high"
+        assert "reasoning" not in kwargs.get("extra_body", {})

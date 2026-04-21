@@ -1466,6 +1466,60 @@ class TestAsyncCallLlmFallback:
 
         assert result is fb_response
         mock_fb.assert_called_once_with("auto", "compression", reason="connection error")
+
+
+class TestAuxiliaryReasoningConfig:
+    def _response(self):
+        message = MagicMock()
+        response = MagicMock()
+        response.choices = [MagicMock(message=message)]
+        return response
+
+    def test_call_llm_openrouter_uses_extra_body_reasoning(self):
+        response = self._response()
+        client = MagicMock()
+        client.base_url = "https://openrouter.ai/api/v1"
+        client.chat.completions.create.return_value = response
+
+        with patch("agent.auxiliary_client._get_cached_client",
+                   return_value=(client, "gpt-5.4-mini")), \
+             patch("agent.auxiliary_client._resolve_task_provider_model",
+                   return_value=("auto", "gpt-5.4-mini", None, None, None)), \
+             patch("agent.auxiliary_client._get_task_reasoning_effort",
+                   return_value="low"):
+            result = call_llm(
+                task="web_extract",
+                messages=[{"role": "user", "content": "hello"}],
+            )
+
+        assert result is response
+        kwargs = client.chat.completions.create.call_args.kwargs
+        assert kwargs["extra_body"]["reasoning"] == {"enabled": True, "effort": "low"}
+
+    @pytest.mark.asyncio
+    async def test_async_call_llm_custom_route_uses_reasoning_effort_param(self):
+        response = self._response()
+        client = MagicMock()
+        client.base_url = "https://api.example.com/v1"
+        client.chat.completions.create = AsyncMock(return_value=response)
+
+        with patch("agent.auxiliary_client._get_cached_client",
+                   return_value=(client, "gpt-5.4-mini")), \
+             patch("agent.auxiliary_client._resolve_task_provider_model",
+                   return_value=("main", "gpt-5.4-mini", None, None, None)), \
+             patch("agent.auxiliary_client._get_task_reasoning_effort",
+                   return_value="medium"):
+            result = await async_call_llm(
+                task="session_search",
+                messages=[{"role": "user", "content": "hello"}],
+            )
+
+        assert result is response
+        kwargs = client.chat.completions.create.call_args.kwargs
+        assert kwargs["reasoning_effort"] == "medium"
+        assert "reasoning" not in kwargs.get("extra_body", {})
+
+
 class TestStaleBaseUrlWarning:
     """_resolve_auto() warns when OPENAI_BASE_URL conflicts with config provider (#5161)."""
 
